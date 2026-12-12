@@ -22,6 +22,7 @@
 //! Kosmodrom's part alone (`Launch::kosm_device`) once its guest has a driver for it, or when its
 //! `machine.json` says `"graphics_device": "kosm"` (`graphics_device`).
 
+use crate::extra_disks::DiskController;
 use crate::guest_graphics::{FILE as GUEST_GRAPHICS_FILE, VALUES as GUEST_GRAPHICS};
 use guesthouse_basics::text::qemu_value;
 use std::path::{Path, PathBuf};
@@ -179,11 +180,12 @@ pub struct SharedFolder {
     pub way: ShareWay,
 }
 
-/// An extra NVMe disk image attached to a VM launch.
+/// An extra raw disk image attached to a VM launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtraDiskLaunch {
     pub path: PathBuf,
     pub read_only: bool,
+    pub controller: DiskController,
 }
 
 /// Everything the command line is made of.
@@ -261,7 +263,7 @@ pub struct Launch {
     pub host_control: PathBuf,
     /// Shared folder exposed to the guest for this run, if configured.
     pub shared_folder: Option<SharedFolder>,
-    /// Extra virtual NVMe disks attached after the main system disk.
+    /// Extra virtual disks attached after the main system disk.
     pub extra_disks: Vec<ExtraDiskLaunch>,
     /// Networking mode, port forwards, and optional custom MAC.
     pub network: crate::network::NetworkSettings,
@@ -345,6 +347,9 @@ impl Launch {
             }
         }
         for (idx, disk) in self.extra_disks.iter().enumerate() {
+            if self.kind != LINUX && disk.controller != DiskController::Nvme {
+                return Some(format!("Extra disk {} requires a Linux guest for VirtIO block.", idx + 1));
+            }
             if !disk.path.is_file() {
                 return Some(format!("extra disk {} is not there: {}", idx + 1, disk.path.display()));
             }
@@ -522,6 +527,10 @@ pub fn qemu_args(launch: &Launch) -> Vec<String> {
         add(&["-fsdev", &fsdev]);
         add(&["-device", &format!("virtio-9p-pci,fsdev=share,mount_tag={}", qemu_value(mount_tag))]);
     }
+    // Share a single non-polling IOThread among the disks that explicitly request it.
+    if linux && launch.extra_disks.iter().any(|d| d.controller == DiskController::VirtioBlkIoThread) {
+        add(&["-object", "iothread,id=extra-io,poll-max-ns=0"]);
+    }
     for (idx, disk) in launch.extra_disks.iter().enumerate() {
         let drive_id = format!("extra{}", idx + 1);
         let mut drive = format!("if=none,id={drive_id},format=raw,file={},discard=unmap", value(&disk.path));
@@ -529,7 +538,17 @@ pub fn qemu_args(launch: &Launch) -> Vec<String> {
             drive += ",readonly=on";
         }
         add(&["-drive", &drive]);
-        add(&["-device", &format!("nvme,drive={drive_id},serial={drive_id}")]);
+        let device = if linux && disk.controller != DiskController::Nvme {
+            let queues = launch.cores.clamp(1, 4);
+            let thread =
+                if disk.controller == DiskController::VirtioBlkIoThread { ",iothread=extra-io" } else { "" };
+            format!(
+                "virtio-blk-pci,id={drive_id}-blk,drive={drive_id},serial={drive_id},num-queues={queues}{thread}"
+            )
+        } else {
+            format!("nvme,drive={drive_id},serial={drive_id}")
+        };
+        add(&["-device", &device]);
     }
     if let Some(tpm_socket) = &launch.tpm_socket {
         let sock = value(tpm_socket);

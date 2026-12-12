@@ -147,7 +147,7 @@ struct Settings {
     /// Optional custom directory where the main disk image was stored.
     #[serde(default)]
     disk_folder: Option<String>,
-    /// Extra virtual NVMe disks attached to this machine.
+    /// Extra virtual disks attached to this machine.
     #[serde(default)]
     extra_disks: Vec<crate::extra_disks::ExtraDisk>,
     /// Networking mode, port forwards, and optional custom MAC.
@@ -223,7 +223,7 @@ pub struct Machine {
     pub auto_snapshot: bool,
     /// Optional custom directory where the main disk image was stored.
     pub disk_folder: Option<String>,
-    /// Extra virtual NVMe disks attached to this machine (paths resolved).
+    /// Extra virtual disks attached to this machine (paths resolved).
     pub extra_disks: Vec<crate::extra_disks::ExtraDisk>,
     /// Networking mode, port forwards, and optional custom MAC.
     pub network: crate::network::NetworkSettings,
@@ -313,11 +313,7 @@ fn read_machine(folder: &Path) -> Result<Machine, String> {
     let extra_disks = settings
         .extra_disks
         .into_iter()
-        .map(|d| crate::extra_disks::ExtraDisk {
-            path: resolve(folder, &d.path).display().to_string(),
-            label: d.label,
-            read_only: d.read_only,
-        })
+        .map(|d| crate::extra_disks::ExtraDisk { path: resolve(folder, &d.path).display().to_string(), ..d })
         .collect();
     let remote_access = crate::guest_manage::read_remote_access(folder);
     Ok(Machine {
@@ -375,6 +371,11 @@ pub(crate) fn update_settings_json(
     edit: impl FnOnce(&mut serde_json::Value) -> Result<(), String>,
 ) -> Result<(), String> {
     let machine = find(machines, id)?;
+    // The JSON file itself is replaced on every write. Serialize edits on the
+    // stable machine folder so a concurrent detach cannot be written back.
+    let folder =
+        fs::File::open(&machine.folder).map_err(|e| format!("Cannot open {}: {e}", machine.folder))?;
+    folder.try_lock().map_err(|e| format!("Cannot lock {} for a settings change: {e}", machine.name))?;
     let file = Path::new(&machine.folder).join(MACHINE_FILE);
     let text = fs::read_to_string(&file).map_err(|e| format!("Cannot read {MACHINE_FILE}: {e}"))?;
     let mut settings: serde_json::Value =
@@ -583,6 +584,7 @@ fn launch_for(folder: &Path, id: &str, settings: &Settings) -> Option<Launch> {
             .map(|d| crate::launch::ExtraDiskLaunch {
                 path: resolve(folder, &d.path),
                 read_only: d.read_only,
+                controller: d.controller,
             })
             .collect(),
         network: settings.network.clone(),

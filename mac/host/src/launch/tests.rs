@@ -602,8 +602,16 @@ fn linux_shared_folder_adds_fw_cfg_and_virtio_9p_device() {
 fn extra_disks_append_nvme_drives_after_existing_devices() {
     let mut vm = guarded();
     vm.extra_disks = vec![
-        ExtraDiskLaunch { path: PathBuf::from("/Volumes/Fast,SSD/games.img"), read_only: false },
-        ExtraDiskLaunch { path: PathBuf::from("/m/win/archive.img"), read_only: true },
+        ExtraDiskLaunch {
+            path: PathBuf::from("/Volumes/Fast,SSD/games.img"),
+            read_only: false,
+            controller: DiskController::Nvme,
+        },
+        ExtraDiskLaunch {
+            path: PathBuf::from("/m/win/archive.img"),
+            read_only: true,
+            controller: DiskController::Nvme,
+        },
     ];
     let args = qemu_args(&vm);
     let n = args.len();
@@ -620,6 +628,28 @@ fn extra_disks_append_nvme_drives_after_existing_devices() {
             "nvme,drive=extra2,serial=extra2",
         ]
     );
+}
+
+#[test]
+fn disk_controller_shares_one_thread_only_for_opted_in_linux_disks() {
+    let mut vm = Launch { kind: LINUX.into(), cores: 8, ..guarded() };
+    let extra = |controller| ExtraDiskLaunch { path: "/m/d,isk".into(), read_only: true, controller };
+    vm.extra_disks = vec![extra(DiskController::Nvme), extra(DiskController::VirtioBlk)];
+    let plain = qemu_args(&vm);
+    assert!(!plain.iter().any(|a| a.contains("iothread")));
+    assert!(plain.contains(&"nvme,drive=extra1,serial=extra1".into()));
+    assert!(plain.contains(&"virtio-blk-pci,id=extra2-blk,drive=extra2,serial=extra2,num-queues=4".into()));
+    vm.extra_disks.push(extra(DiskController::VirtioBlkIoThread));
+    vm.extra_disks.push(extra(DiskController::VirtioBlkIoThread));
+    let args = qemu_args(&vm);
+    assert!(args.contains(&"nvme,drive=hd,serial=win0,bootindex=1".into()));
+    assert_eq!(args.iter().filter(|a| *a == "iothread,id=extra-io,poll-max-ns=0").count(), 1);
+    assert!(args.contains(&"if=none,id=extra3,format=raw,file=/m/d,,isk,discard=unmap,readonly=on".into()));
+    assert_eq!(args.iter().filter(|a| a.ends_with("num-queues=4,iothread=extra-io")).count(), 2);
+    vm.cores = 1;
+    assert!(qemu_args(&vm).iter().any(|a| a.ends_with("num-queues=1,iothread=extra-io")));
+    vm.kind = WINDOWS.into();
+    assert!(!qemu_args(&vm).iter().any(|a| a.contains("iothread") || a.contains("virtio-blk")));
 }
 
 #[test]
@@ -688,7 +718,11 @@ fn a_linux_machine_that_gives_memory_back_gets_the_balloon_last_and_nothing_move
         tso: true,
         guest_graphics: Some("kosm".into()),
         tpm_socket: Some("/s/Run/win/tpm.sock".into()),
-        extra_disks: vec![ExtraDiskLaunch { path: "/m/win/extra.img".into(), read_only: false }],
+        extra_disks: vec![ExtraDiskLaunch {
+            path: "/m/win/extra.img".into(),
+            read_only: false,
+            controller: DiskController::Nvme,
+        }],
         ..guarded()
     };
     let plain = qemu_args(&linux);
