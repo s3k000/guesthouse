@@ -58,7 +58,8 @@ pub fn fill(app: &App, entry: &MachineEntry, area: &mut DevicesArea) {
     });
 
     let mut usb_rows = Vec::new();
-    if st.usb_devices.is_empty() {
+    let devices = if st.usb_machine.as_deref() == Some(&m.id) { &st.usb_devices[..] } else { &[] };
+    if devices.is_empty() {
         usb_rows.push(DevicesRow::Note(NoteVm {
             id: "usb-empty".into(),
             title: "No USB Devices Shown".into(),
@@ -68,12 +69,18 @@ pub fn fill(app: &App, entry: &MachineEntry, area: &mut DevicesArea) {
             buttons: Vec::new(),
         }));
     }
-    for dev in &st.usb_devices {
+    for dev in devices {
         let attached = dev.attached;
         usb_rows.push(DevicesRow::Note(NoteVm {
             id: format!("usb-{}", dev.id),
             title: dev.name.clone(),
-            subtitle: format!("{}:{}", dev.vendor_hex, dev.product_hex),
+            subtitle: format!(
+                "{}:{} · Port {}{}",
+                dev.vendor_hex,
+                dev.product_hex,
+                dev.location_id,
+                if dev.mounted { " · Mounted on Mac" } else { "" }
+            ),
             info: String::new(),
             block: None,
             buttons: vec![ButtonVm {
@@ -83,15 +90,17 @@ pub fn fill(app: &App, entry: &MachineEntry, area: &mut DevicesArea) {
                 } else {
                     DevicesAction::AttachUsb(dev.id.clone())
                 },
-                enabled: running,
+                enabled: running && !st.usb_pending && (attached || !dev.mounted),
                 destructive: false,
             }],
         }));
     }
     area.usb = Some(CardVm {
         title: "USB Devices".into(),
-        note: if running {
-            "Attach or detach USB devices live.".into()
+        note: if st.usb_pending {
+            "Waiting for USB operation and any macOS permission prompt…".into()
+        } else if running {
+            "Unmount Mac volumes before attaching a drive. Eject it in Windows before detaching.".into()
         } else {
             "Start the machine to hot-plug USB devices.".into()
         },

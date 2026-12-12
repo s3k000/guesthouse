@@ -1,0 +1,267 @@
+Subject: usb-host: acquire the selected IOKit session and release it on detach
+
+diff --git a/hw/usb/host-libusb.c b/hw/usb/host-libusb.c
+index 9c4980995..8fd16f621 100644
+--- a/hw/usb/host-libusb.c
++++ b/hw/usb/host-libusb.c
+@@ -46,6 +46,8 @@
+ #endif
+ 
+ #include "qapi/error.h"
++#include "qapi/qapi-builtin-type-infos.h"
++#include "qapi/visitor.h"
+ #include "migration/vmstate.h"
+ #include "monitor/monitor.h"
+ #include "monitor/hmp.h"
+@@ -90,6 +92,8 @@ struct USBHostDevice {
+     /* properties */
+     struct USBAutoFilter             match;
+     char                             *hostdevice;
++    uint64_t                         host_session;
++    bool                             captured;
+     int32_t                          bootindex;
+     uint32_t                         iso_urb_count;
+     uint32_t                         iso_urb_frames;
+@@ -196,6 +200,9 @@ static const char *speed_name[] = {
+     [LIBUSB_SPEED_SUPER]   = "5000",
+ #ifdef HAVE_SUPER_PLUS
+     [LIBUSB_SPEED_SUPER_PLUS] = "5000+",
++#if LIBUSB_API_VERSION >= 0x0100010C
++    [LIBUSB_SPEED_SUPER_PLUS_X2] = "20000",
++#endif
+ #endif
+ };
+ #endif
+@@ -207,6 +214,9 @@ static const unsigned int speed_map[] = {
+     [LIBUSB_SPEED_SUPER]   = USB_SPEED_SUPER,
+ #ifdef HAVE_SUPER_PLUS
+     [LIBUSB_SPEED_SUPER_PLUS] = USB_SPEED_SUPER,
++#if LIBUSB_API_VERSION >= 0x0100010C
++    [LIBUSB_SPEED_SUPER_PLUS_X2] = USB_SPEED_SUPER,
++#endif
+ #endif
+ };
+ 
+@@ -954,6 +964,33 @@ static void usb_host_ep_update(USBHostDevice *s)
+     }
+ }
+ 
++/* An unclaimed device needs no driver capture entitlement. Hold its
++ * available interfaces until the guest configures it. If a driver owns any
++ * interface, Darwin authorizes and captures the entire device at once. */
++static int usb_host_acquire_session(USBHostDevice *s)
++{
++    g_autoptr(libusb_config_descriptor) conf = NULL;
++    int rc = libusb_get_active_config_descriptor(s->dev, &conf);
++    if (!rc && conf->bNumInterfaces) {
++        for (int i = 0; i < conf->bNumInterfaces; i++) {
++            int n = conf->interface[i].altsetting[0].bInterfaceNumber;
++            if (n >= USB_MAX_INTERFACES ||
++                libusb_kernel_driver_active(s->dh, n) != 0 ||
++                libusb_claim_interface(s->dh, n) < 0) {
++                usb_host_release_interfaces(s);
++                break;
++            }
++            s->ifs[n].claimed = true;
++            if (i + 1 == conf->bNumInterfaces) {
++                return 0;
++            }
++        }
++    }
++    rc = libusb_detach_kernel_driver(s->dh, 0);
++    s->captured = (rc == 0);
++    return rc;
++}
++
+ static int usb_host_open(USBHostDevice *s, libusb_device *dev, int hostfd)
+ {
+     USBDevice *udev = USB_DEVICE(s);
+@@ -977,7 +1014,8 @@ static int usb_host_open(USBHostDevice *s, libusb_device *dev, int hostfd)
+ 
+         rc = libusb_open(dev, &s->dh);
+         if (rc != 0) {
+-            goto fail;
++            trace_usb_host_open_failure(bus_num, addr);
++            return rc;
+         }
+     } else {
+ #if LIBUSB_API_VERSION >= 0x01000107 && !defined(CONFIG_WIN32)
+@@ -1000,7 +1038,17 @@ static int usb_host_open(USBHostDevice *s, libusb_device *dev, int hostfd)
+     s->bus_num = bus_num;
+     s->addr    = addr;
+ 
+-    usb_host_detach_kernel(s);
++    if (s->host_session) {
++        rc = usb_host_acquire_session(s);
++        if (rc < 0) {
++            libusb_close(s->dh);
++            s->dh = NULL;
++            s->dev = NULL;
++            return rc;
++        }
++    } else {
++        usb_host_detach_kernel(s);
++    }
+ 
+     libusb_get_device_descriptor(dev, &s->ddesc);
+     usb_host_get_port(s->dev, s->port, sizeof(s->port));
+@@ -1069,7 +1117,9 @@ fail:
+     trace_usb_host_open_failure(bus_num, addr);
+     if (s->dh != NULL) {
+         usb_host_release_interfaces(s);
+-        libusb_reset_device(s->dh);
++        if (!s->host_session) {
++            libusb_reset_device(s->dh);
++        }
+         usb_host_attach_kernel(s);
+         libusb_close(s->dh);
+         s->dh = NULL;
+@@ -1126,7 +1176,9 @@ static int usb_host_close(USBHostDevice *s)
+     }
+ 
+     usb_host_release_interfaces(s);
+-    libusb_reset_device(s->dh);
++    if (!s->host_session) {
++        libusb_reset_device(s->dh);
++    }
+     usb_host_attach_kernel(s);
+     libusb_close(s->dh);
+     s->dh = NULL;
+@@ -1163,7 +1215,9 @@ static void usb_host_exit_notifier(struct Notifier *n, void *data)
+     if (s->dh) {
+         usb_host_abort_xfers(s);
+         usb_host_release_interfaces(s);
+-        libusb_reset_device(s->dh);
++        if (!s->host_session) {
++            libusb_reset_device(s->dh);
++        }
+         usb_host_attach_kernel(s);
+         libusb_close(s->dh);
+     }
+@@ -1231,7 +1285,32 @@ static void usb_host_realize(USBDevice *udev, Error **errp)
+         }
+     } else
+ #endif
+-    if (s->match.addr && s->match.bus_num &&
++    if (s->host_session) {
++        /* sessionID is the IOKit identity for this connection, including
++         * across identical models on the same controller. Never auto-match
++         * a replacement if the user unplugs the selected device. */
++        libusb_device **devices = NULL;
++        ssize_t count = libusb_get_device_list(ctx, &devices);
++        rc = LIBUSB_ERROR_NO_DEVICE;
++        for (ssize_t i = 0; i < count; i++) {
++            struct libusb_device_descriptor desc;
++            if (libusb_get_session_data(devices[i]) != s->host_session ||
++                libusb_get_device_descriptor(devices[i], &desc) != 0 ||
++                desc.idVendor != s->match.vendor_id ||
++                desc.idProduct != s->match.product_id ||
++                desc.bDeviceClass == LIBUSB_CLASS_HUB) {
++                continue;
++            }
++            rc = usb_host_open(s, devices[i], 0);
++            break;
++        }
++        libusb_free_device_list(devices, 1);
++        if (rc < 0) {
++            error_setg(errp, "could not capture selected USB connection: %s",
++                       libusb_error_name(count < 0 ? count : rc));
++            return;
++        }
++    } else if (s->match.addr && s->match.bus_num &&
+         !s->match.vendor_id &&
+         !s->match.product_id &&
+         !s->match.port) {
+@@ -1254,8 +1333,10 @@ static void usb_host_realize(USBDevice *udev, Error **errp)
+     s->exit.notify = usb_host_exit_notifier;
+     qemu_add_exit_notifier(&s->exit);
+ 
+-    QTAILQ_INSERT_TAIL(&hostdevs, s, next);
+-    usb_host_auto_check(NULL);
++    if (!s->host_session) {
++        QTAILQ_INSERT_TAIL(&hostdevs, s, next);
++        usb_host_auto_check(NULL);
++    }
+ }
+ 
+ static void usb_host_instance_init(Object *obj)
+@@ -1273,7 +1354,9 @@ static void usb_host_unrealize(USBDevice *udev)
+     USBHostDevice *s = USB_HOST_DEVICE(udev);
+ 
+     qemu_remove_exit_notifier(&s->exit);
+-    QTAILQ_REMOVE(&hostdevs, s, next);
++    if (!s->host_session) {
++        QTAILQ_REMOVE(&hostdevs, s, next);
++    }
+     usb_host_close(s);
+     /*
+      * Delete bottom halves after usb_host_close().  During close,
+@@ -1342,6 +1425,14 @@ static void usb_host_attach_kernel(USBHostDevice *s)
+     struct libusb_config_descriptor *conf;
+     int rc, i;
+ 
++    if (s->host_session) {
++        if (s->captured) {
++            rc = libusb_attach_kernel_driver(s->dh, 0);
++            usb_host_libusb_error("release macOS USB capture", rc);
++            s->captured = false;
++        }
++        return;
++    }
+     rc = libusb_get_active_config_descriptor(s->dev, &conf);
+     if (rc != 0) {
+         return;
+@@ -1369,7 +1460,9 @@ static int usb_host_claim_interfaces(USBHostDevice *s, int configuration)
+     udev->ninterfaces   = 0;
+     udev->configuration = 0;
+ 
+-    usb_host_detach_kernel(s);
++    if (!s->host_session) {
++        usb_host_detach_kernel(s);
++    }
+ 
+     rc = libusb_get_active_config_descriptor(s->dev, &conf);
+     if (rc != 0) {
+@@ -1791,6 +1884,7 @@ static const VMStateDescription vmstate_usb_host = {
+ };
+ 
+ static const Property usb_host_dev_properties[] = {
++    DEFINE_PROP_UINT64("hostsession", USBHostDevice, host_session, 0),
+     DEFINE_PROP_UINT32("hostbus",  USBHostDevice, match.bus_num,    0),
+     DEFINE_PROP_UINT32("hostaddr", USBHostDevice, match.addr,       0),
+     DEFINE_PROP_STRING("hostport", USBHostDevice, match.port),
+@@ -1813,6 +1907,15 @@ static const Property usb_host_dev_properties[] = {
+                      suppress_remote_wake, true),
+ };
+ 
++static void usb_host_get_current_session(Object *obj, Visitor *v,
++                                         const char *name, void *opaque,
++                                         Error **errp)
++{
++    USBHostDevice *s = USB_HOST_DEVICE(obj);
++    uint64_t session = s->dev ? libusb_get_session_data(s->dev) : 0;
++    visit_type_uint64(v, name, &session, errp);
++}
++
+ static void usb_host_class_initfn(ObjectClass *klass, const void *data)
+ {
+     DeviceClass *dc = DEVICE_CLASS(klass);
+@@ -1828,6 +1931,9 @@ static void usb_host_class_initfn(ObjectClass *klass, const void *data)
+     uc->flush_ep_queue = usb_host_flush_ep_queue;
+     uc->alloc_streams  = usb_host_alloc_streams;
+     uc->free_streams   = usb_host_free_streams;
++    object_class_property_add(klass, "current-hostsession", "uint64",
++                              &uint64_type_info, usb_host_get_current_session,
++                              NULL, NULL, NULL);
+     dc->vmsd = &vmstate_usb_host;
+     device_class_set_props(dc, usb_host_dev_properties);
+     set_bit(DEVICE_CATEGORY_BRIDGE, dc->categories);
+@@ -1874,7 +1980,7 @@ static void usb_host_auto_check(void *unused)
+     struct libusb_device_descriptor ddesc;
+     int i, n;
+ 
+-    if (usb_host_init() != 0) {
++    if (QTAILQ_EMPTY(&hostdevs) || usb_host_init() != 0) {
+         return;
+     }
+ 

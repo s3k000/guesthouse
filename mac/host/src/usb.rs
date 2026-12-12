@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! USB host device enumeration (`system_profiler`) and QMP `usb-host` hot-plugging.
+//! USB host device enumeration (IOKit) and QMP `usb-host` hot-plugging.
 
 use crate::{control, store};
-use serde::Serialize;
-use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashSet};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::BTreeSet;
+use std::ffi::{CStr, c_char};
 use std::path::Path;
-use std::process::Command;
+use std::time::Duration;
 
 const QEMU_USB_TYPE: &str = "child<usb-host>";
 const QEMU_USB_BUS: &str = "xhci.0";
@@ -25,38 +26,47 @@ pub struct UsbDevice {
     pub location_id: String,
     pub roles: Vec<String>,
     pub attached: bool,
+    pub mounted: bool,
 }
 
-fn str_field<'a>(obj: &'a serde_json::Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
-    keys.iter().find_map(|k| obj.get(*k).and_then(Value::as_str)).map(str::trim).filter(|s| !s.is_empty())
+#[derive(Deserialize)]
+struct RegistryDevice {
+    session: u64,
+    location: u32,
+    vendor_id: u16,
+    product_id: u16,
+    name: String,
+    manufacturer: Option<String>,
+    serial: Option<String>,
+    disk: bool,
+    mounted: bool,
 }
 
-fn parse_hex_u16(raw: &str) -> Option<u16> {
-    let token = raw.split_whitespace().next()?;
-    let hex = token.strip_prefix("0x").or_else(|| token.strip_prefix("0X"))?;
-    u16::from_str_radix(hex, 16).ok()
-}
-
-fn clean_id_part(raw: &str) -> String {
-    raw.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect()
-}
-
-fn make_qemu_id(vendor_hex: &str, product_hex: &str, location: &str, seen: &mut HashSet<String>) -> String {
-    let loc_token = clean_id_part(location.split('/').next().unwrap_or(""));
-    let loc_suffix: String =
-        if loc_token.is_empty() { "0".to_owned() } else { loc_token.chars().take(12).collect() };
-    let base = format!("usb-{vendor_hex}-{product_hex}-{loc_suffix}");
-    let base: String = base.chars().take(32).collect();
-    if seen.insert(base.clone()) {
-        return base;
-    }
-    for n in 2.. {
-        let candidate = format!("{base}-{n}");
-        if seen.insert(candidate.clone()) {
-            return candidate;
+impl From<RegistryDevice> for UsbDevice {
+    fn from(device: RegistryDevice) -> Self {
+        let vendor_hex = format!("{:04x}", device.vendor_id);
+        let product_hex = format!("{:04x}", device.product_id);
+        let location_id = format!("0x{:08x}", device.location);
+        let id = format!("usb-{vendor_hex}-{product_hex}-{location_id}-{:x}", device.session);
+        let mut roles = infer_roles(&device.name);
+        if device.disk && !roles.iter().any(|r| r == "disk") {
+            roles.push("disk".into());
+        }
+        Self {
+            id,
+            vendor_hex,
+            product_hex,
+            location_id,
+            roles,
+            attached: false,
+            mounted: device.mounted,
+            vendor_id: device.vendor_id,
+            product_id: device.product_id,
+            name: device.name,
+            manufacturer: device.manufacturer,
+            serial: device.serial,
         }
     }
-    unreachable!()
 }
 
 fn infer_roles(name: &str) -> Vec<String> {
@@ -84,109 +94,82 @@ fn infer_roles(name: &str) -> Vec<String> {
     roles
 }
 
-fn is_hub(name: &str, has_children: bool, obj: &serde_json::Map<String, Value>) -> bool {
-    if obj.get("bDeviceClass").and_then(Value::as_str) == Some("09") {
-        return true;
-    }
-    has_children && name.to_ascii_lowercase().contains("hub")
+unsafe extern "C" {
+    fn guesthouse_usb_registry_json() -> *mut c_char;
 }
 
-fn walk_items(items: &[Value], seen_ids: &mut HashSet<String>, out: &mut Vec<UsbDevice>) {
-    for item in items {
-        let Some(obj) = item.as_object() else { continue };
-        let children = obj.get("_items").and_then(Value::as_array);
-        let name = str_field(obj, &["_name"]).unwrap_or("USB Device");
-        if let (Some(vid_raw), Some(pid_raw)) = (
-            str_field(obj, &["USBDeviceKeyVendorID", "vendor_id"]),
-            str_field(obj, &["USBDeviceKeyProductID", "product_id"]),
-        ) && !is_hub(name, children.is_some(), obj)
-            && let (Some(vendor_id), Some(product_id)) = (parse_hex_u16(vid_raw), parse_hex_u16(pid_raw))
-        {
-            let vendor_hex = format!("{vendor_id:04x}");
-            let product_hex = format!("{product_id:04x}");
-            let location_id =
-                str_field(obj, &["USBKeyLocationID", "location_id"]).unwrap_or("0x0").to_owned();
-            let id = make_qemu_id(&vendor_hex, &product_hex, &location_id, seen_ids);
-            let manufacturer = str_field(obj, &["USBDeviceKeyVendorName", "manufacturer"]).map(str::to_owned);
-            let serial = str_field(obj, &["USBDeviceKeySerialNumber", "serial_num"]).map(str::to_owned);
-            out.push(UsbDevice {
-                id,
-                vendor_id,
-                product_id,
-                vendor_hex,
-                product_hex,
-                name: name.to_owned(),
-                manufacturer,
-                serial,
-                location_id,
-                roles: infer_roles(name),
-                attached: false,
-            });
-        }
-        if let Some(sub) = children {
-            walk_items(sub, seen_ids, out);
-        }
-    }
-}
-
-/// Parses `system_profiler SPUSBHostDataType -json` or `SPUSBDataType -json` output.
-pub fn parse_system_profiler_json(json_text: &str) -> Result<Vec<UsbDevice>, String> {
-    let root: Value =
-        serde_json::from_str(json_text).map_err(|e| format!("Invalid USB device list JSON: {e}"))?;
-    let mut devices = Vec::new();
-    let mut seen_ids = HashSet::new();
-    for key in ["SPUSBHostDataType", "SPUSBDataType"] {
-        if let Some(items) = root.get(key).and_then(Value::as_array) {
-            walk_items(items, &mut seen_ids, &mut devices);
-        }
-    }
-    Ok(devices)
-}
-
-/// Enumerates host USB devices via macOS `system_profiler`.
 pub fn list_host_devices() -> Result<Vec<UsbDevice>, String> {
-    for data_type in ["SPUSBHostDataType", "SPUSBDataType"] {
-        let output = Command::new("/usr/sbin/system_profiler")
-            .args([data_type, "-json"])
-            .output()
-            .map_err(|e| format!("Could not list USB devices: {e}"))?;
-        if !output.status.success() {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&output.stdout);
-        let list = parse_system_profiler_json(&text)?;
-        if !list.is_empty() {
-            return Ok(list);
-        }
+    // The bridge returns a strdup allocation or null if the registry changed during the scan.
+    let raw = unsafe { guesthouse_usb_registry_json() };
+    if raw.is_null() {
+        return Err("Could not read the Mac USB registry and mount table. Choose Look Again.".into());
     }
-    Ok(Vec::new())
+    let devices = unsafe { serde_json::from_slice::<Vec<RegistryDevice>>(CStr::from_ptr(raw).to_bytes()) };
+    unsafe { libc::free(raw.cast()) };
+    devices.map(|v| v.into_iter().map(Into::into).collect()).map_err(|e| e.to_string())
 }
 
 /// IDs of `usb-host` devices currently attached to the running VM on `qmp_socket`.
-pub fn attached_ids(qmp_socket: &Path) -> BTreeSet<String> {
-    let Ok(reply) = control::call(qmp_socket, "qom-list", Some(json!({ "path": "/machine/peripheral" })))
-    else {
-        return BTreeSet::new();
-    };
-    reply
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter(|entry| entry.get("type").and_then(Value::as_str) == Some(QEMU_USB_TYPE))
-                .filter_map(|entry| entry.get("name").and_then(Value::as_str).map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
+pub fn attached_ids(qmp_socket: &Path) -> Result<BTreeSet<String>, String> {
+    let reply = control::call(qmp_socket, "qom-list", Some(json!({ "path": "/machine/peripheral" })))
+        .map_err(|e| format!("Could not read the VM's USB attachments: {e}"))?;
+    let entries = reply.as_array().ok_or("Unexpected USB attachment list from QEMU.")?;
+    Ok(entries
+        .iter()
+        .filter(|entry| entry["type"].as_str() == Some(QEMU_USB_TYPE))
+        .filter_map(|entry| entry["name"].as_str().map(str::to_owned))
+        .collect())
 }
 
 /// Lists host USB devices and marks any currently attached to machine `id`.
 pub fn list_for_machine(machines: &Path, id: &str) -> Result<Vec<UsbDevice>, String> {
     store::find(machines, id)?;
     let qmp = store::run_folder(machines, id).join(QMP_SOCKET);
-    let attached = attached_ids(&qmp);
     let mut devices = list_host_devices()?;
-    for dev in &mut devices {
-        dev.attached = attached.contains(&dev.id);
+    let attached = if qmp.exists() { attached_ids(&qmp)? } else { BTreeSet::new() };
+    let mut missing = BTreeSet::new();
+    for id in attached {
+        // Darwin may assign a new session during capture. Ask about the handle QEMU
+        // actually owns so unplugging and reusing a port cannot label its replacement attached.
+        let current = control::call(
+            &qmp,
+            "qom-get",
+            Some(json!({
+                "path": format!("/machine/peripheral/{id}"), "property": "current-hostsession"
+            })),
+        )
+        .ok()
+        .and_then(|v| v.as_u64());
+        let present = devices.iter_mut().find(|dev| {
+            let session = dev.id.rsplit_once('-').and_then(|(_, s)| u64::from_str_radix(s, 16).ok());
+            dev.id == id || (current.is_some() && current == session)
+        });
+        if let Some(dev) = present {
+            dev.id = id;
+            dev.attached = true;
+        } else {
+            missing.insert(id);
+        }
+    }
+    for id in missing.into_iter().filter(|id| valid_device_id(id)) {
+        let mut parts = id.split('-').skip(1);
+        let vendor_hex = parts.next().unwrap_or("").to_owned();
+        let product_hex = parts.next().unwrap_or("").to_owned();
+        let location_id = parts.next().unwrap_or("").to_owned();
+        devices.push(UsbDevice {
+            vendor_id: u16::from_str_radix(&vendor_hex, 16).unwrap_or_default(),
+            product_id: u16::from_str_radix(&product_hex, 16).unwrap_or_default(),
+            id,
+            vendor_hex,
+            product_hex,
+            location_id,
+            name: "Assigned USB device".into(),
+            serial: None,
+            manufacturer: None,
+            roles: Vec::new(),
+            attached: true,
+            mounted: false,
+        });
     }
     Ok(devices)
 }
@@ -195,7 +178,7 @@ pub fn valid_device_id(id: &str) -> bool {
     id.starts_with("usb-") && id.len() <= 48 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-/// Attaches a host USB device (by vendor/product ID) to running machine `id` over QMP.
+/// Captures the selected physical USB connection for the running machine.
 pub fn attach(
     machines: &Path,
     id: &str,
@@ -207,23 +190,39 @@ pub fn attach(
     if !valid_device_id(device_id) {
         return Err("Invalid USB device identifier.".to_owned());
     }
-    let qmp = store::run_folder(machines, id).join(QMP_SOCKET);
-    control::call(
-        &qmp,
-        "device_add",
-        Some(json!({
-            "driver": "usb-host",
-            "id": device_id,
-            "bus": QEMU_USB_BUS,
-            "vendorid": vendor_id,
-            "productid": product_id,
-        })),
-    )
+    let devices = list_host_devices()?;
+    let selected = devices
+        .iter()
+        .find(|d| d.id == device_id && d.vendor_id == vendor_id && d.product_id == product_id)
+        .ok_or("The selected USB connection has changed. Choose Look Again.")?;
+    attach_selected(&store::run_folder(machines, id).join(QMP_SOCKET), selected)
+}
+
+fn attach_selected(qmp: &Path, selected: &UsbDevice) -> Result<(), String> {
+    if selected.mounted {
+        return Err("Unmount all volumes on this device in macOS before attaching it.".into());
+    }
+    let session_id = selected
+        .id
+        .rsplit_once('-')
+        .and_then(|(_, s)| u64::from_str_radix(s, 16).ok())
+        .filter(|s| *s != 0)
+        .ok_or("Missing USB connection identity.")?;
+    let mut session = control::Session::open(qmp).map_err(|e| e.to_string())?;
+    // IOServiceAuthorize can wait for the user at a macOS permission prompt.
+    session.set_reply_timeout(Duration::from_secs(120)).map_err(|e| e.to_string())?;
+    session.call("device_add", Some(json!({
+        "driver": "usb-host", "id": selected.id, "bus": QEMU_USB_BUS,
+        "hostsession": session_id, "vendorid": selected.vendor_id, "productid": selected.product_id,
+        "guest-reset": false,
+    })))
     .map(|_| ())
     .map_err(|e| {
         let msg = e.to_string();
         if msg.contains("'usb-host' is not a valid device") || msg.contains("Parameter 'driver' expects") {
             "This QEMU build does not have USB passthrough enabled (rebuild qemu/mac/build.sh with libusb-1.0).".to_owned()
+        } else if msg.contains("LIBUSB_ERROR_ACCESS") {
+            "macOS denied capture. A device owned by a Mac driver requires a QEMU helper provisioned for USB capture and approval of the macOS prompt.".into()
         } else {
             format!("Could not attach USB device: {msg}")
         }
@@ -245,6 +244,7 @@ pub fn detach(machines: &Path, id: &str, device_id: &str) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use std::fs;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
@@ -272,47 +272,26 @@ mod tests {
         Scratch(dir)
     }
 
+    fn selected() -> UsbDevice {
+        RegistryDevice {
+            session: 42,
+            location: 0x1210000,
+            vendor_id: 0x0781,
+            product_id: 0x5581,
+            name: "External SSD".into(),
+            serial: None,
+            manufacturer: None,
+            disk: true,
+            mounted: false,
+        }
+        .into()
+    }
+
     #[test]
-    fn parses_modern_and_legacy_system_profiler_json_skipping_hubs() {
-        let json = r#"{
-          "SPUSBHostDataType": [
-            {
-              "_name": "USB 3.1 Bus",
-              "USBKeyLocationID": "0x01000000",
-              "_items": [
-                {
-                  "_name": "USB3.1 Hub",
-                  "USBDeviceKeyVendorID": "0x2109",
-                  "USBDeviceKeyProductID": "0x0822",
-                  "USBKeyLocationID": "0x01200000",
-                  "_items": [
-                    {
-                      "_name": "SanDisk Extreme Pro",
-                      "USBDeviceKeyVendorID": "0x0781",
-                      "USBDeviceKeyProductID": "0x5581",
-                      "USBDeviceKeyVendorName": "SanDisk",
-                      "USBDeviceKeySerialNumber": "4C53000123",
-                      "USBKeyLocationID": "0x01210000"
-                    }
-                  ]
-                },
-                {
-                  "_name": "Magic Keyboard",
-                  "USBDeviceKeyVendorID": "0x05ac",
-                  "USBDeviceKeyProductID": "0x0322",
-                  "USBKeyLocationID": "0x01100000"
-                }
-              ]
-            }
-          ]
-        }"#;
-        let devs = parse_system_profiler_json(json).unwrap();
-        assert_eq!(devs.len(), 2);
-        assert_eq!(devs[0].name, "SanDisk Extreme Pro");
-        assert_eq!(devs[0].vendor_hex, "0781");
-        assert_eq!(devs[0].product_hex, "5581");
-        assert_eq!(devs[0].id, "usb-0781-5581-0x01210000");
-        assert_eq!(devs[1].roles, vec!["keyboard"]);
+    fn refuses_mounted_storage_before_contacting_qemu() {
+        let mut dev = selected();
+        dev.mounted = true;
+        assert!(attach_selected(Path::new("/no-socket"), &dev).unwrap_err().contains("Unmount"));
     }
 
     #[test]
@@ -354,6 +333,8 @@ mod tests {
                     1 => {
                         assert_eq!(req["execute"], "device_add");
                         assert_eq!(req["arguments"]["driver"], "usb-host");
+                        assert_eq!(req["arguments"]["hostsession"], 42);
+                        assert_eq!(req["arguments"]["bus"], "xhci.0");
                         writeln!(writer, r#"{{"return":{{}}}}"#).unwrap();
                     }
                     2 => {
@@ -371,10 +352,10 @@ mod tests {
             }
         });
 
-        assert!(attached_ids(&sock).contains("usb-0781-5581-0x1"));
-        attach(&machines, "win", 0x0781, 0x5581, "usb-0781-5581-0x1").unwrap();
+        assert!(attached_ids(&sock).unwrap().contains("usb-0781-5581-0x1"));
+        attach_selected(&sock, &selected()).unwrap();
         detach(&machines, "win", "usb-0781-5581-0x1").unwrap();
-        let err = attach(&machines, "win", 0x0781, 0x5581, "usb-0781-5581-0x1").unwrap_err();
+        let err = attach_selected(&sock, &selected()).unwrap_err();
         assert!(err.contains("libusb-1.0"), "{err}");
         server.join().unwrap();
     }

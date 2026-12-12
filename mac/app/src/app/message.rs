@@ -25,6 +25,11 @@ pub enum AppMsg {
         id: String,
     },
     Tick,
+    UsbFinished {
+        machine: String,
+        operation: Result<Option<String>, String>,
+        list: Result<Vec<guesthouse_core::usb::UsbDevice>, String>,
+    },
     Telemetry(TelemetrySnapshot),
     DriverInfo(HashMap<String, CachedDriverInfo>),
     DriverChecked(Vec<(Guest, Result<String, String>)>),

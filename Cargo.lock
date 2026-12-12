@@ -2596,6 +2596,7 @@ dependencies = [
 name = "guesthouse-host-mac"
 version = "0.19.2"
 dependencies = [
+ "cc",
  "guesthouse-account-core",
  "guesthouse-answers-core",
  "guesthouse-basics",

@@ -455,7 +455,13 @@ fn print_usb(devs: &[usb::UsbDevice], out: &mut dyn Write) -> Result<(), Problem
         return Ok(());
     }
     for d in devs {
-        let attached = if d.attached { " [attached]" } else { "" };
+        let attached = if d.attached {
+            " [attached]"
+        } else if d.mounted {
+            " [mounted on Mac]"
+        } else {
+            ""
+        };
         writeln!(out, "{:<26} {:04x}:{:04x}  {}{attached}", d.id, d.vendor_id, d.product_id, d.name)?;
     }
     Ok(())

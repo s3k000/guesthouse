@@ -28,3 +28,6 @@ shared/remote-view/wording.json -text
 # Pinned signing keys are key packets, byte for byte.
 shared/catalog/src/*.bin -text
 linux/app-core/tests/catalog/** -text
+
+# Context lines in Git patches include their leading space.
+qemu/mac/patches/*.patch -text whitespace=-blank-at-eol,-blank-at-eof

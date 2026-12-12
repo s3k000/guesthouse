@@ -67,3 +67,6 @@ path = "src/bin/guesthouse_share.rs"
 [[bin]]
 name = "guesthouse-vm"
 path = "src/bin/guesthouse_vm.rs"
+
+[build-dependencies]
+cc = "1"

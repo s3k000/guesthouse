@@ -16,6 +16,8 @@ use crate::view_model::devices::host_limits;
 pub struct DevicesState {
     pub explained: Option<String>,
     pub usb_devices: Vec<UsbDevice>,
+    pub usb_machine: Option<String>,
+    pub usb_pending: bool,
     pub confirm_remove: Option<String>,
 }
 
@@ -78,32 +80,34 @@ pub fn act(app: &mut App, action: DevicesAction) {
             }
             _ => {}
         },
-        DevicesAction::LookAtUsb => match usb::list_for_machine(&dir, &id) {
-            Ok(list) => app.areas.devices.usb_devices = list,
-            Err(e) => app.set_toast(e, true),
-        },
-        DevicesAction::AttachUsb(dev_id) if running => {
-            if let Some(dev) = app.areas.devices.usb_devices.iter().find(|d| d.id == dev_id).cloned() {
-                match usb::attach(&dir, &id, dev.vendor_id, dev.product_id, &dev.id) {
-                    Ok(()) => {
-                        app.set_toast(format!("Attached {}", dev.name), false);
-                        if let Ok(list) = usb::list_for_machine(&dir, &id) {
-                            app.areas.devices.usb_devices = list;
-                        }
+        DevicesAction::LookAtUsb | DevicesAction::AttachUsb(_) | DevicesAction::DetachUsb(_) => {
+            if app.areas.devices.usb_pending {
+                return;
+            }
+            let selected = match &action {
+                DevicesAction::AttachUsb(key) if running => {
+                    app.areas.devices.usb_devices.iter().find(|d| d.id == *key).cloned()
+                }
+                _ => None,
+            };
+            let tx = app.tx.clone();
+            app.areas.devices.usb_pending = true;
+            thread::spawn(move || {
+                let operation = match action {
+                    DevicesAction::LookAtUsb => Ok(None),
+                    DevicesAction::AttachUsb(_) if let Some(dev) = selected => {
+                        usb::attach(&dir, &id, dev.vendor_id, dev.product_id, &dev.id)
+                            .map(|()| Some(format!("Attached {}", dev.name)))
                     }
-                    Err(e) => app.set_toast(e, true),
-                }
-            }
+                    DevicesAction::DetachUsb(key) if running => {
+                        usb::detach(&dir, &id, &key).map(|()| Some("Detached USB device".into()))
+                    }
+                    _ => Err("Select a USB device on a running machine.".into()),
+                };
+                let list = usb::list_for_machine(&dir, &id);
+                let _ = tx.send(AppMsg::UsbFinished { machine: id, operation, list });
+            });
         }
-        DevicesAction::DetachUsb(dev_id) if running => match usb::detach(&dir, &id, &dev_id) {
-            Ok(()) => {
-                app.set_toast("Detached USB device", false);
-                if let Ok(list) = usb::list_for_machine(&dir, &id) {
-                    app.areas.devices.usb_devices = list;
-                }
-            }
-            Err(e) => app.set_toast(e, true),
-        },
         DevicesAction::RunLeanAgain if running => {
             let tx = app.tx.clone();
             thread::Builder::new()

@@ -80,6 +80,10 @@ impl Session {
         Ok(Self { stream, reader })
     }
 
+    pub(crate) fn set_reply_timeout(&self, timeout: std::time::Duration) -> io::Result<()> {
+        self.stream.set_read_timeout(Some(timeout))
+    }
+
     /// Runs `command` with optional `arguments` and returns its `return` value.
     pub fn call(&mut self, command: &str, arguments: Option<Value>) -> io::Result<Value> {
         let request = match arguments {

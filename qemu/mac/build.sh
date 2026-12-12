@@ -21,8 +21,8 @@
 # pkg-config finds them; on a GitHub-hosted Mac, `brew install glib pixman libusb ninja pkgconf`. libslirp,
 # for the machines' network, is pkg-config's if there is one, and otherwise QEMU's own subproject,
 # which QEMU's build fetches at the commit QEMU pins. QEMU_SLIRP=disabled builds without a network.
-# The work folder takes about 700 MB. Set QEMU_LIBUSB=enabled|disabled|auto (default: auto when
-# pkg-config finds libusb-1.0) for host USB passthrough, and --enable-tpm is always on for vTPM.
+# The work folder takes about 700 MB. Host USB passthrough requires libusb 1.0.30 or later
+# (QEMU_LIBUSB=disabled is available for reduced development builds), and --enable-tpm is always on for vTPM.
 set -eu
 
 # QEMU's master on 2026-11-24, which the patches were made and tried on.
@@ -96,14 +96,14 @@ done
 # device's chardev when the user enables sharing. pvg-fwd is a plain PCI device and needs nothing. The folders of this
 # build are mapped to short names, so the program doesn't carry the building Mac's paths.
 if [ "${QEMU_SLIRP:-enabled}" = disabled ]; then slirp=--disable-slirp; else slirp=--enable-slirp; fi
-case "${QEMU_LIBUSB:-auto}" in
+case "${QEMU_LIBUSB:-enabled}" in
     enabled)
-        pkg-config --exists libusb-1.0 || { echo "build.sh: QEMU_LIBUSB=enabled requires libusb-1.0" >&2; exit 1; }
+        pkg-config --atleast-version=1.0.30 libusb-1.0 || { echo "build.sh: QEMU_LIBUSB=enabled requires libusb >= 1.0.30" >&2; exit 1; }
         libusb=--enable-libusb
         ;;
     disabled) libusb=--disable-libusb ;;
     auto)
-        if pkg-config --exists libusb-1.0; then libusb=--enable-libusb; else libusb=--disable-libusb; fi
+        if pkg-config --atleast-version=1.0.30 libusb-1.0; then libusb=--enable-libusb; else libusb=--disable-libusb; fi
         ;;
     *) echo "build.sh: unknown QEMU_LIBUSB=$QEMU_LIBUSB (want auto|enabled|disabled)" >&2; exit 2 ;;
 esac

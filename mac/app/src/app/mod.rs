@@ -568,6 +568,18 @@ impl App {
                 self.closing.store(true, Ordering::Relaxed);
                 return (false, true);
             }
+            AppMsg::UsbFinished { machine, operation, list } => {
+                self.areas.devices.usb_pending = false;
+                if self.current().is_some_and(|entry| entry.machine.id == machine) {
+                    self.areas.devices.usb_machine = Some(machine);
+                    self.areas.devices.usb_devices = list.as_ref().cloned().unwrap_or_default();
+                    match operation.and_then(|message| list.map(|_| message)) {
+                        Ok(Some(message)) => self.set_toast(message, false),
+                        Err(error) => self.set_toast(error, true),
+                        Ok(None) => {}
+                    }
+                }
+            }
             AppMsg::JobFinished { label, machine, install_info, result } => {
                 if label == "Driver Update" {
                     self.driver_checks.preparing = None;
