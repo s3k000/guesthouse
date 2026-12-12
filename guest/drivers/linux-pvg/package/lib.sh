@@ -17,11 +17,11 @@
 # writes constant boolean vectors so that Metal can read them; and pvg-air's
 # compiler commits the line lacked (output stores, stencil output, packing,
 # sample positions, four-wide colour outputs).
-PVG_MESA_REPO=https://github.com/ruxnlabs/mesa.git
-PVG_MESA_PIN=6d06a2e3fbc9a62588e6e314c5a990f1aecee2d5
+PVG_MESA_REPO=https://github.com/s3k000/mesa.git
+PVG_MESA_PIN=56ed6e9cfaff25ca9cff7a89467b6c4a5177d6e9
 
 # Kosmodrom's Vulkan driver (kosm-mesa): KosmicKrisp with the bridge kosm, in
-# /opt/kosm-mesa, from the commit of ruxnlabs/mesa the Mac app's
+# /opt/kosm-mesa, from the commit of s3k000/mesa the Mac app's
 # libkosm_host.dylib is built from, so that the guest's half and the Mac's
 # half are one commit's. mac/build-kosm-host.sh pins it. Usage: pvg_kosm_pin ROOT
 pvg_kosm_pin() {

@@ -3,7 +3,7 @@
 # Builds libkosm_host.dylib, the Mac's half of Kosmodrom, and puts it in the helpers folder beside
 # guesthouse-pvg-host, which loads it from its own folder (docs/mac-host.md, "Kosmodrom"). It is
 # Mesa's code: src/kosmickrisp/bridge/remote/host/ and the Metal bridge's files it shares with
-# KosmicKrisp. The script fetches ruxnlabs/mesa at the one commit below and verifies its Git tree.
+# KosmicKrisp. The script fetches s3k000/mesa at the one commit below and verifies its Git tree.
 # It runs Mesa's header generators and compiles the dylib with the Xcode command line tools.
 #
 #   sh mac/build-kosm-host.sh [--helpers FOLDER] [--work FOLDER]
@@ -16,11 +16,11 @@
 # folder. The work folder takes about 400 MB.
 set -eu
 
-# The commit of ruxnlabs/mesa whose Kosmodrom this Guesthouse speaks.
+# The commit of s3k000/mesa whose Kosmodrom this Guesthouse speaks.
 # tests/kosm/check-protocol.sh checks both guest drivers' headers against this pin.
-MESA_URL=https://github.com/ruxnlabs/mesa.git
-MESA_COMMIT=e7b1ab681778fba79106400f1244580b9046c966
-MESA_TREE=f6bf0159a07e4a0763e184a43197ffa017ba5ed7
+MESA_URL=https://github.com/s3k000/mesa.git
+MESA_COMMIT=56ed6e9cfaff25ca9cff7a89467b6c4a5177d6e9
+MESA_TREE=467f7f29aa5661fd629adaa9f5f4cd75f22fb856
 MAKO=1.3.10
 PYYAML=6.0.2
 

@@ -50,7 +50,7 @@ env:
   LLVM_MINGW: llvm-mingw-20261117-ucrt-macos-universal
   LLVM_MINGW_SHA256: 98d340bbb8d46b09ad6886ffba88bd9d5415e131c316de48e6bd7647377446aa
   DXMT_COMMIT: faa73e4a0686e432ce5d3bb99a02b5363d76885c
-  MESA_COMMIT: e7b1ab681778fba79106400f1244580b9046c966
+  MESA_COMMIT: 56ed6e9cfaff25ca9cff7a89467b6c4a5177d6e9
 
 jobs:
   build:
@@ -108,7 +108,7 @@ jobs:
         run: sh guest/drivers/windows-pvg/dxmt-win/build.sh "$ROOT"
       - name: Mesa
         run: |
-          git clone --filter=blob:none --branch pvg-air https://github.com/ruxnlabs/mesa "$ROOT/.tools/src/mesa"
+          git clone --filter=blob:none --branch integration/macos-kosm-20261212 https://github.com/s3k000/mesa "$ROOT/.tools/src/mesa"
           git -C "$ROOT/.tools/src/mesa" checkout --detach "$MESA_COMMIT"
           tree=$(sh mac/build-kosm-host.sh --source-tree "$ROOT/.tools/src/mesa")
           git -C "$ROOT/.tools/src/mesa" read-tree --reset -u "$tree"
