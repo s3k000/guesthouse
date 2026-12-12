@@ -81,11 +81,9 @@ fn populate_copy(
         let filename = format!("extra-{}.img", idx + 1);
         create::clone_or_copy(Path::new(&extra.path), &dest.join(&filename))
             .map_err(|e| format!("Cannot copy extra disk {} for the duplicate: {e}", idx + 1))?;
-        cloned_extras.push(serde_json::json!({
-            "path": filename,
-            "label": extra.label,
-            "read_only": extra.read_only,
-        }));
+        let mut entry = serde_json::to_value(extra).map_err(|e| e.to_string())?;
+        entry["path"] = filename.into();
+        cloned_extras.push(entry);
     }
 
     let raw = fs::read_to_string(Path::new(&source.folder).join(MACHINE_FILE))

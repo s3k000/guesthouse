@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Extra virtual NVMe disks and custom disk-storage folder validation.
-//!
-//! Each extra disk is a raw sparse `.img` attached via an additional `nvme` controller so both
-//! Windows 11 ARM and Linux recognize it using their inbox NVMe drivers.
+//! Extra raw disk images and custom disk-storage folder validation.
+//! NVMe uses the inbox driver on both systems. Linux also supports VirtIO block devices.
 
 use crate::create::{self, GIB};
 use crate::snapshots::refuse_unless_stopped;
@@ -16,6 +14,31 @@ pub const MAX_EXTRA_DISKS: usize = 4;
 pub const MIN_SIZE_GB: u64 = 1;
 pub const MAX_SIZE_GB: u64 = 4096;
 
+/// The controller is per attachment. Existing machines omit it and keep NVMe.
+#[derive(Serialize, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiskController {
+    #[default]
+    Nvme,
+    VirtioBlk,
+    #[serde(rename = "virtio-blk-iothread")]
+    VirtioBlkIoThread,
+}
+
+impl DiskController {
+    fn is_nvme(&self) -> bool {
+        *self == Self::Nvme
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Nvme => "nvme",
+            Self::VirtioBlk => "virtio-blk",
+            Self::VirtioBlkIoThread => "virtio-blk-iothread",
+        }
+    }
+}
+
 /// One extra disk stored in `machine.json` (`path` may be relative to the machine folder).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct ExtraDisk {
@@ -24,6 +47,8 @@ pub struct ExtraDisk {
     pub label: Option<String>,
     #[serde(default)]
     pub read_only: bool,
+    #[serde(default, skip_serializing_if = "DiskController::is_nvme")]
+    pub controller: DiskController,
 }
 
 /// Validates a custom disk folder chosen for a new or installed machine, or an extra disk.
@@ -95,6 +120,7 @@ pub fn create_disk(
         path: stored_path,
         label: label.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
         read_only: false,
+        controller: DiskController::Nvme,
     };
     let resolved = ExtraDisk { path: disk_path.display().to_string(), ..entry.clone() };
     let write_res = push_entry(machines, id, &entry);
@@ -144,9 +170,41 @@ pub fn attach_disk(
         path: stored_path.clone(),
         label: label.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
         read_only,
+        controller: DiskController::Nvme,
     };
     push_entry(machines, id, &entry)?;
     Ok(entry)
+}
+
+/// Change only the selected attachment. The guest may need to update device-based mount names.
+pub fn set_controller(
+    machines: &Path,
+    machine: &store::Machine,
+    index: usize,
+    controller: DiskController,
+) -> Result<(), String> {
+    refuse_unless_stopped(machines, machine)?;
+    if machine.kind != crate::launch::LINUX && !controller.is_nvme() {
+        return Err("VirtIO block devices require a Linux guest.".into());
+    }
+    let disk =
+        machine.extra_disks.get(index).ok_or_else(|| format!("No extra disk at position {}.", index + 1))?;
+    store::update_settings_json(machines, &machine.id, |settings| {
+        let entry = settings["extra_disks"]
+            .get_mut(index)
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or("The extra disk list changed.")?;
+        let path = entry.get("path").and_then(serde_json::Value::as_str);
+        if !path.is_some_and(|p| Path::new(&machine.folder).join(p) == Path::new(&disk.path)) {
+            return Err("The extra disk list changed.".into());
+        }
+        if controller.is_nvme() {
+            entry.remove("controller");
+        } else {
+            entry.insert("controller".into(), controller.name().into());
+        }
+        Ok(())
+    })
 }
 
 /// Detaches the extra disk at `index` from stopped machine `id`. When `delete_file` is true, deletes

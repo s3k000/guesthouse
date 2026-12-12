@@ -47,6 +47,8 @@ pub const USAGE: &str = "usage: guesthouse-vm COMMAND [ARGS]
                              secure-boot, remote-desktop, ssh, allow-mcp
   forward MACHINE add|remove tcp|udp HOST GUEST
   disk MACHINE list|add GIB [--folder PATH]|attach PATH|grow GIB|remove N [--delete]
+  disk MACHINE controller N nvme|virtio-blk|virtio-blk-iothread
+                             stopped Linux guest, extra disk number from disk list
 
   idle MACHINE               check guest CPU and session activity
   lean MACHINE               apply Lean Windows debloat to a running guest
@@ -392,6 +394,58 @@ mod tests {
         let mut buf = Vec::new();
         run(machines, &argv(words), &mut buf)?;
         Ok(String::from_utf8_lossy(&buf).into_owned())
+    }
+
+    #[test]
+    fn disk_controller_round_trip_and_rejection() {
+        use crate::extra_disks::DiskController;
+        let dir = scratch();
+        let machines = dir.0.join("Machines");
+        let folder = machines.join("test");
+        fs::create_dir_all(&folder).unwrap();
+        for file in ["disk.img", "code.fd", "vars.fd", "data.img"] {
+            fs::write(folder.join(file), b"payload").unwrap();
+        }
+        let config = folder.join(store::MACHINE_FILE);
+        let mut settings = serde_json::json!({
+            "name":"Test", "kind":"windows", "cores":2, "memory_mb":2048,
+            "disk":"disk.img", "firmware_code":"code.fd", "firmware_vars":"vars.fd",
+            "extra_disks":[{"path":"data.img","read_only":true,"label":"Data","future":1}]
+        });
+        fs::write(&config, settings.to_string()).unwrap();
+        let change = |n: &str, name: &str| run_str(&machines, &["disk", "test", "controller", n, name]);
+        assert!(change("1", "virtio-blk").is_err());
+        settings["kind"] = "linux".into();
+        fs::write(&config, settings.to_string()).unwrap();
+        assert!(change("0", "virtio-blk").is_err());
+        assert!(change("2", "virtio-blk").is_err());
+        assert!(change("1", "unknown").is_err());
+        assert!(run_str(&machines, &["disk", "test", "list"]).unwrap().contains("(nvme)"));
+        let held = fs::File::open(&folder).unwrap();
+        held.try_lock().unwrap();
+        assert!(change("1", "virtio-blk").is_err());
+        drop(held);
+        change("1", "virtio-blk").unwrap();
+        change("1", "virtio-blk-iothread").unwrap();
+        let copy = crate::duplicate::duplicate(&machines, "test", "Copy", false).unwrap();
+        let archive = dir.0.join("test.guesthouse");
+        crate::carry::export(&machines, "test", &archive).unwrap();
+        let imported = crate::carry::import(&machines, &archive, None, None).unwrap();
+        for id in ["test", &copy, &imported] {
+            let m = store::find(&machines, id).unwrap();
+            let extra = &m.extra_disks[0];
+            assert_eq!(extra.controller, DiskController::VirtioBlkIoThread);
+            assert!(extra.read_only);
+            assert_eq!(extra.label.as_deref(), Some("Data"));
+            assert_eq!(fs::read(&extra.path).unwrap(), b"payload");
+            let launch = m.launch.unwrap();
+            assert_eq!(launch.extra_disks[0].controller, extra.controller);
+        }
+        change("1", "nvme").unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(config).unwrap()).unwrap(),
+            settings
+        );
     }
 
     #[test]
