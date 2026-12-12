@@ -166,6 +166,15 @@ Each `.deb` has its copyright file in `/usr/share/doc/PACKAGE/copyright`. `pvg-m
 
 The version is in `package/version.txt`. In that project each file is published as `guesthouse-linux-driver-V-FILE`, once, and the manifest last; a new version is a new `version.txt`.
 
+### Kosmodrom command buffers
+
+The integrated Mesa revision includes the dispatch layout fix and the Linux
+replay option. The Mac host and guest use that revision without extra patches.
+One-time primary buffers skip the replay copy. Reusable primaries keep it
+by default. Set `KK_KOSM_PRIMARY_REPLAY=false` before starting a Linux program
+to let the Mac replay the remote stream without the extra guest queue.
+Secondary buffers always keep their queue.
+
 ### Building it
 
 `package/build-here.sh` makes the folder on Ubuntu 26.04 for arm64 itself, a machine, a runner or a container, with no VM. As root:

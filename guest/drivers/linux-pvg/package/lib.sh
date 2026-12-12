@@ -7,16 +7,8 @@
 # and the manifest the Mac app reads.
 
 # Our Mesa: KosmicKrisp with the pvg bridge, and Zink. The package is built
-# from this commit unless PVG_MESA_TREE names a tree of one's own. It is the
-# pvg-cs2 branch with one commit of pvg-air's on it (d0dda127ec7), which lets
-# Zink offer GL 3 and later and GLES 3 on KosmicKrisp, that has no transform
-# feedback: GL 4.6 and GLES 3.1 instead of GL 2.1 and GLES 2.0; and one more,
-# with which an RGBA8 image goes out as a dma-buf on the device's bridge too,
-# as Chromium's buffers on Wayland need, and so does an image for an opaque
-# fd (an image that leaves the bridge is no storage image); and the compiler
-# writes constant boolean vectors so that Metal can read them; and pvg-air's
-# compiler commits the line lacked (output stores, stencil output, packing,
-# sample positions, four-wide colour outputs).
+# from this commit unless PVG_MESA_TREE names a tree of one's own. The Mac
+# integration build uses the same revision for the Zink and Kosmodrom builds.
 PVG_MESA_REPO=https://github.com/s3k000/mesa.git
 PVG_MESA_PIN=56ed6e9cfaff25ca9cff7a89467b6c4a5177d6e9
 
