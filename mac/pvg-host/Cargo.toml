@@ -23,6 +23,7 @@ guesthouse-helper-mac.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 # One line a client sends, read to a limit.
 guesthouse-basics.workspace = true
+guesthouse-daemon-shell.workspace = true
 # Poll for QEMU and the control socket.
 libc = "0.2"
 

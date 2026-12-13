@@ -2745,6 +2745,7 @@ name = "guesthouse-pvg-host"
 version = "0.20.0"
 dependencies = [
  "guesthouse-basics",
+ "guesthouse-daemon-shell",
  "guesthouse-helper-mac",
  "libc",
 ]
