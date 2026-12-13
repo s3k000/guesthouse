@@ -2596,6 +2596,7 @@ dependencies = [
 name = "guesthouse-helper-mac"
 version = "0.20.0"
 dependencies = [
+ "guesthouse-jail",
  "libc",
 ]
 
