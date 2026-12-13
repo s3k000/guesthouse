@@ -17,6 +17,17 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#ifdef VDEC_TIMING
+/* Measurement build only (mac/vdec/build.sh never sets it): per frame, the decoder's time from
+ * submit to output callback, the NV12 copy and the socket write, in nanoseconds, written to stderr
+ * as "vdec-timing" lines when the session closes. */
+#include <mach/mach_time.h>
+#define VDEC_TIMING_MAX 8192
+struct vdec_timing {
+	uint64_t submit, callback, copied, written, waited;
+};
+#endif
+
 #include "vdec_proto.h"
 
 #define MAX_SESSIONS 16
@@ -46,6 +57,10 @@ struct vdec_session {
 	VTDecompressionSessionRef dec;
 	int sock_fd;
 	int send_err;
+#ifdef VDEC_TIMING
+	struct vdec_timing *timing;
+	size_t ntiming;
+#endif
 };
 
 static volatile sig_atomic_t g_stop = 0;
@@ -110,6 +125,10 @@ static void dec_callback(void *decompressionOutputRefCon, void *sourceFrameRefCo
 	if (status != noErr || !imageBuffer || s->send_err)
 		return;
 	CVPixelBufferRef pb = (CVPixelBufferRef)imageBuffer;
+#ifdef VDEC_TIMING
+	struct vdec_timing *tm = s->timing && s->ntiming < VDEC_TIMING_MAX ? &s->timing[s->ntiming] : NULL;
+	if (tm) tm->callback = mach_absolute_time();
+#endif
 	if (CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
 		return;
 	size_t w = CVPixelBufferGetWidth(pb);
@@ -128,6 +147,9 @@ static void dec_callback(void *decompressionOutputRefCon, void *sourceFrameRefCo
 			memcpy(packed + row * w, y_src + row * y_stride, w);
 		for (size_t row = 0; row < uv_h; row++)
 			memcpy(packed + y_bytes + row * w, uv_src + row * uv_stride, w);
+#ifdef VDEC_TIMING
+		if (tm) tm->copied = mach_absolute_time();
+#endif
 		uint64_t pts_val = CMTIME_IS_VALID(pts) ? (uint64_t)pts.value : 0;
 		uint32_t extra = ((uint32_t)w & 0xffffu) | (((uint32_t)w & 0xffffu) << 16);
 		if (!send_hdr(s->sock_fd, VDEC_RSP_FRAME, s->id, (uint32_t)total,
@@ -135,12 +157,31 @@ static void dec_callback(void *decompressionOutputRefCon, void *sourceFrameRefCo
 		    !write_all(s->sock_fd, packed, total)) {
 			s->send_err = 1;
 		}
+#ifdef VDEC_TIMING
+		if (tm) tm->written = mach_absolute_time();
+#endif
 		free(packed);
 	}
 	CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
 }
 
 static void session_destroy(struct vdec_session *s) {
+#ifdef VDEC_TIMING
+	if (s->timing) {
+		mach_timebase_info_data_t tb;
+		mach_timebase_info(&tb);
+		for (size_t i = 0; i < s->ntiming; i++) {
+			const struct vdec_timing *t = &s->timing[i];
+			if (!t->callback || !t->written) continue;
+			fprintf(stderr, "vdec-timing %zu decode_ns %llu copy_ns %llu write_ns %llu call_ns %llu\n", i,
+				(unsigned long long)((t->callback - t->submit) * tb.numer / tb.denom),
+				(unsigned long long)((t->copied - t->callback) * tb.numer / tb.denom),
+				(unsigned long long)((t->written - t->copied) * tb.numer / tb.denom),
+				(unsigned long long)((t->waited - t->submit) * tb.numer / tb.denom));
+		}
+		free(s->timing);
+	}
+#endif
 	if (s->dec) {
 		VTDecompressionSessionWaitForAsynchronousFrames(s->dec);
 		VTDecompressionSessionInvalidate(s->dec);
@@ -292,8 +333,15 @@ static bool parse_and_decode(struct vdec_session *s, const uint8_t *buf, size_t 
 			};
 			st = CMSampleBufferCreateReady(kCFAllocatorDefault, bb, s->fmt, 1, 1, &ti, 1, &avcc_len, &sb);
 			if (st == noErr && sb) {
+#ifdef VDEC_TIMING
+				if (!s->timing) s->timing = calloc(VDEC_TIMING_MAX, sizeof(*s->timing));
+				if (s->timing && s->ntiming < VDEC_TIMING_MAX) s->timing[s->ntiming].submit = mach_absolute_time();
+#endif
 				st = VTDecompressionSessionDecodeFrame(s->dec, sb, 0, NULL, NULL);
 				VTDecompressionSessionWaitForAsynchronousFrames(s->dec);
+#ifdef VDEC_TIMING
+				if (s->timing && s->ntiming < VDEC_TIMING_MAX) s->timing[s->ntiming++].waited = mach_absolute_time();
+#endif
 				CFRelease(sb);
 			}
 			CFRelease(bb);
