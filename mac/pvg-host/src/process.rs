@@ -8,6 +8,7 @@ use crate::picture::{self, ModeText};
 use crate::wire::Answer;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
+#[cfg(test)]
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -94,6 +95,7 @@ pub(crate) fn send(to_qemu: &Mutex<UnixStream>, answer: Answer) -> io::Result<()
     stream.write_all(&answer.write())
 }
 
+/// A socket only this process's user may connect to: QEMU's and the control socket both.
 pub(crate) fn bind_private(path: &Path) -> io::Result<UnixListener> {
     guesthouse_helper_mac::socket::bind_private(path)
 }
