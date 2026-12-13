@@ -451,7 +451,18 @@ int main(int argc, char **argv) {
 		addr.sun_family = AF_UNIX;
 		strncpy(addr.sun_path, sock_path, sizeof(addr.sun_path) - 1);
 		if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
-			fprintf(stderr, "guesthouse-vdec: connected to %s\n", sock_path);
+			/* A frame is 3 MB at 1920x1080 and 12 MB at 3840x2160. With a Unix socket's
+			 * default 8 KiB it crossed to QEMU in 8 KiB steps, each one a wakeup of both
+			 * processes: most of a frame's time and of both processes' CPU. */
+			int sndbuf = 0;
+			for (int size = 8 << 20; size >= 256 << 10; size /= 2) {
+				if (setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof(size)) == 0) {
+					sndbuf = size;
+					break;
+				}
+			}
+			fprintf(stderr, "guesthouse-vdec: connected to %s (send buffer %d KiB)\n", sock_path,
+				sndbuf >> 10);
 			handle_client(fd);
 			fprintf(stderr, "guesthouse-vdec: disconnected from %s\n", sock_path);
 		}
