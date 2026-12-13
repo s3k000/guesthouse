@@ -55,7 +55,8 @@ cargo test -p guesthouse-host-mac
 ## Where things are
 
 - `mac/host/` is the Rust core: machines, the agent, installs, reports, the rules of the app's pages. The agent's Swift shell calls it through `mac/host/include/guesthouse_core.h`.
-- `mac/app/` is the GPUI desktop app (`shared/ui`), `mac/screen/` is the standalone Rust + AppKit/Metal screen viewer, `mac/vdec/` is the VideoToolbox H.264/HEVC decode helper, `mac/helper/` (`guesthouse-helper-mac`) is what the helpers that serve a machine share (the guest's memory, QEMU's messages, the keeper, their sandboxes), `mac/Agent/` is the background agent, `mac/Shared/` is what the bundled Swift targets share, and `mac/Launchd/` holds the agent's launchd plist.
+- `mac/helper/` (`guesthouse-helper-mac`) is what the helpers that serve a machine share: the guest's memory, QEMU's messages, the keeper, their sandboxes.
+- `mac/app/` is the GPUI desktop app (`shared/ui`), `mac/screen/` is the standalone Rust + AppKit/Metal screen viewer, `mac/vdec/` is the VideoToolbox H.264/HEVC decode helper, `mac/Agent/` is the background agent, `mac/Shared/` is what the bundled Swift targets share, and `mac/Launchd/` holds the agent's launchd plist.
 - `mac/Tests/` are the Swift tests of how the app and the agent hold each other to a code requirement. `mac/rmframes/` is how the graphics process hands the screen to the viewer as IOSurfaces, MIT. `mac/pvgfb/` is the UEFI driver that gives a guest's firmware its screen on the graphics device, MIT; the helpers carry `pvgfb.rom` and `kosmfb.rom`.
 
 If you add logic that doesn't touch the system, put it in a shared crate if one has it, or shape it like the other hosts' version first.
