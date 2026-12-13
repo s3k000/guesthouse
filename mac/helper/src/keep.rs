@@ -191,14 +191,31 @@ fn keep(kept: &mut Vec<(Message, Option<OwnedFd>)>, message: Message, file: Opti
 /// The keeper: runs until QEMU closes the connection it holds. Its standard input is the line
 /// from the process that started it.
 pub fn run(path: &Path) -> io::Result<()> {
-    let listener = bind_private(path)?;
     // SAFETY: the process was started with a socket as its standard input, which nothing else
     // here uses.
-    let mut feed = Some(UnixStream::from(unsafe { OwnedFd::from_raw_fd(0) }));
-    let mut kept: Vec<(Message, Option<OwnedFd>)> = Vec::new();
+    let mut feed = UnixStream::from(unsafe { OwnedFd::from_raw_fd(0) });
+    // Hold QEMU's connection before the socket says a replacement can come. On macOS a
+    // descriptor still queued on the feed can see EOF if its sender dies in the meantime.
+    let first = guest_ram::receive(&mut feed);
+    let listener = bind_private(path)?;
+    // Leave no socket for a replacement if we can't enter the sandbox.
+    let path = crate::jail::keeper(path).inspect_err(|_| {
+        let _ = std::fs::remove_file(path);
+    })?;
+    let Ok((message, file)) = first else {
+        let _ = std::fs::remove_file(path);
+        return Ok(());
+    };
+    let mut kept = Vec::new();
+    keep(&mut kept, message, file);
+    let mut feed = Some(feed);
+    // A replacement may already be waiting when the sandbox goes on. Let the greeting
+    // queued on the feed reach its doorbell (or EOF) before handing it over.
+    let mut greeting = true;
     loop {
+        let accept = if greeting && feed.is_some() { -1 } else { listener.as_raw_fd() };
         let mut waiting = [
-            libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: accept, events: libc::POLLIN, revents: 0 },
             libc::pollfd {
                 fd: feed.as_ref().map_or(-1, AsRawFd::as_raw_fd),
                 events: libc::POLLIN,
@@ -211,7 +228,12 @@ pub fn run(path: &Path) -> io::Result<()> {
             && let Some(stream) = &mut feed
         {
             match guest_ram::receive(stream) {
-                Ok((message, file)) => keep(&mut kept, message, file),
+                Ok((message, file)) => {
+                    if kind(&message) == DOORBELL {
+                        greeting = false;
+                    }
+                    keep(&mut kept, message, file);
+                }
                 // The serving process has ended. The next one connects.
                 Err(_) => feed = None,
             }
