@@ -157,7 +157,7 @@ impl Outside {
     }
 }
 
-/// The keeper's life, as `mac/pvg-host/src/keep.rs` lives it, inside its plan.
+/// The keeper's life, as the graphics process's keeper lives it, inside its plan.
 fn keeper_lives() {
     let folder = folder();
     let socket = folder.join("host.keep");
@@ -448,7 +448,7 @@ fn named_pure_computation() {
     process::exit(3);
 }
 
-/// For `tools/mac-cost/helper-start --jail-*`: the keeper's setup, then a plan or none, one line with
+/// For measuring what entering costs: the keeper's setup, then a plan or none, one line with
 /// the time since the process started and the time of the call alone, and then it waits for its
 /// standard input to end, so its memory can be read.
 fn enter(plan: Option<fn(&Path) -> Plan>) {

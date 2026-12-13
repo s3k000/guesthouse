@@ -10,6 +10,16 @@ use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+unsafe extern "C" {
+    /// libSystem's, in no header: with no operation, whether the process is in a sandbox at all.
+    fn sandbox_check(
+        pid: libc::pid_t,
+        operation: *const std::ffi::c_char,
+        kind: std::ffi::c_int,
+        ...
+    ) -> std::ffi::c_int;
+}
+
 fn hand_over(off: bool) {
     let folder = std::env::temp_dir().join(format!("keeper-{}-{off}", std::process::id()));
     std::fs::create_dir(&folder).unwrap();
@@ -52,6 +62,9 @@ fn hand_over(off: bool) {
     resumed.qemu.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
     resumed.qemu.read_exact(&mut word).unwrap();
     assert_eq!(&word, b"next");
+    // SAFETY: a null operation only asks whether that process has a sandbox at all.
+    let confined = unsafe { sandbox_check(keeper.id().cast_signed(), std::ptr::null(), 0) } == 1;
+    assert_eq!(confined, !off);
     drop(qemu);
     while keeper.try_wait().unwrap().is_none() {
         if Instant::now() >= until {
@@ -63,8 +76,9 @@ fn hand_over(off: bool) {
     }
     let output = keeper.wait_with_output().unwrap();
     assert!(output.status.success());
-    let line = if off { "running without a sandbox (GUESTHOUSE_JAIL=off)" } else { "running in a sandbox" };
-    assert_eq!(output.stderr, format!("pvg-host: keeper: {line}\n").as_bytes());
+    // Nothing is said when the sandbox was entered: the agent reads the log's last line.
+    let said = if off { "pvg-host: keeper: running without a sandbox (GUESTHOUSE_JAIL=off)\n" } else { "" };
+    assert_eq!(output.stderr, said.as_bytes());
     assert!(!path.exists());
     std::fs::remove_dir(folder).unwrap();
 }

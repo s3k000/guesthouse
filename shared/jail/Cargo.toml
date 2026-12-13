@@ -11,7 +11,7 @@ license.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 
-# Looking up the sandbox's call, which the SDK's headers no longer declare.
+# Looking up the sandbox's call, which no header of the SDK declares.
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 

@@ -14,6 +14,10 @@
 //! they come ([`Feed`]). It reads nothing from QEMU's connection itself; twice a second it looks
 //! whether QEMU has closed it, and then ends.
 //!
+//! Its order at the start matters: it takes QEMU's connection from the feed first, then binds its
+//! socket, then enters its sandbox ([`crate::jail`]), and takes the rest of the greeting inside
+//! it. A process that comes for its place before the greeting is whole waits until it is.
+//!
 //! A process started with `--resume PATH` connects to the keeper's socket and is handed all of
 //! that ([`resume`]), then serves QEMU's connection where the one before it stopped, and feeds
 //! the keeper in its turn. It sends no READY: QEMU had one. What it does with the SETUP it is
@@ -194,14 +198,12 @@ pub fn run(path: &Path) -> io::Result<()> {
     // SAFETY: the process was started with a socket as its standard input, which nothing else
     // here uses.
     let mut feed = UnixStream::from(unsafe { OwnedFd::from_raw_fd(0) });
-    // Hold QEMU's connection before the socket says a replacement can come. On macOS a
-    // descriptor still queued on the feed can see EOF if its sender dies in the meantime.
+    // Hold QEMU's connection before the socket says a replacement can come: macOS shuts a unix
+    // socket for reading when it is still queued on the feed and its sender, the only other
+    // holder, dies.
     let first = guest_ram::receive(&mut feed);
     let listener = bind_private(path)?;
-    // Leave no socket for a replacement if we can't enter the sandbox.
-    let path = crate::jail::keeper(path).inspect_err(|_| {
-        let _ = std::fs::remove_file(path);
-    })?;
+    let path = crate::jail::keeper(path);
     let Ok((message, file)) = first else {
         let _ = std::fs::remove_file(path);
         return Ok(());
