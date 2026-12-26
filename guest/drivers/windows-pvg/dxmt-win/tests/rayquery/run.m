@@ -124,10 +124,66 @@ static void check(const uint32_t *p, const char *path)
 	assert(!errors && hits == 1152);
 }
 
+// Empty global signature. The raygen record supplies both tables.
+static void typed(id<MTLCommandQueue> queue, id<MTLLibrary> lib, id<MTLBuffer> data)
+{
+	id<MTLDevice> device = queue.device;
+	MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float
+											   width:1 height:1 mipmapped:NO];
+	desc.storageMode = MTLStorageModeShared;
+	desc.usage = MTLTextureUsageShaderRead;
+	id<MTLTexture> tiles[2];
+	uint64_t *words = data.contents;
+	for (unsigned i = 0; i < 2; ++i) {
+		tiles[i] = [device newTextureWithDescriptor:desc];
+		float red = i ? 0.75f : 0.25f;
+		[tiles[i] replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:&red bytesPerRow:4];
+		words[32+i*4] = tiles[i].gpuResourceID._impl;
+	}
+	desc.width = desc.height = 64;
+	desc.usage = MTLTextureUsageShaderWrite;
+	id<MTLTexture> result = [device newTextureWithDescriptor:desc];
+	MTLSamplerDescriptor *filter = [MTLSamplerDescriptor new];
+	filter.supportArgumentBuffers = YES;
+	__attribute__((objc_precise_lifetime)) id<MTLSamplerState> sampler = [device newSamplerStateWithDescriptor:filter];
+	words[40] = result.gpuResourceID._impl;
+	words[48] = words[49] = sampler.gpuResourceID._impl;
+	words[50] = 0;
+	words[0] = data.gpuAddress + 1024;
+	words[128] = data.gpuAddress + 1152;
+	words[129] = 64;
+	words[139] = (64ull << 32) | 64;
+	words[140] = 1;
+	words[144] = KEY("Generate");
+	words[148] = data.gpuAddress + 256;
+	words[149] = data.gpuAddress + 384;
+	NSError *error = nil;
+	id<MTLComputePipelineState> pso = [device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"cs_main"]
+									      error:&error];
+	assert(pso);
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+	[enc setComputePipelineState:pso];
+	[enc setBuffer:data offset:0 atIndex:0];
+	for (unsigned i = 0; i < 2; ++i)
+		[enc useResource:tiles[i] usage:MTLResourceUsageRead];
+	[enc useResource:result usage:MTLResourceUsageWrite];
+	[enc dispatchThreadgroups:MTLSizeMake(4,16,1) threadsPerThreadgroup:MTLSizeMake(16,4,1)];
+	[enc endEncoding];
+	submit(cb);
+	float pixels[4096];
+	[result getBytes:pixels bytesPerRow:256 fromRegion:MTLRegionMake2D(0,0,64,64) mipmapLevel:0];
+	unsigned errors = 0;
+	for (int i = 0; i < 4096; ++i)
+		errors += pixels[i] != ((i & 1) ? 0.75f : 0.25f);
+	printf("Local SRV array, sampler and UAV tables: %u discrepancies of 4096 pixels\n", errors);
+	assert(!errors);
+}
+
 int main(int argc, char **argv)
 {
 	@autoreleasepool {
-		assert(argc == 3 || argc == 5 || argc == 6 || argc == 8 || argc == 9);
+		assert(argc == 3 || argc == 5 || argc == 6 || argc == 8 || argc == 9 || argc == 10);
 		id<MTLDevice> device = MTLCreateSystemDefaultDevice();
 		assert(device.supportsRaytracing);
 		id<MTLCommandQueue> queue = [device newCommandQueue];
@@ -148,6 +204,10 @@ int main(int argc, char **argv)
 			if (!lib)
 				NSLog(@"%@", error);
 			assert(lib);
+			if (i == 9) {
+				typed(queue, lib, data);
+				continue;
+			}
 			if (i >= 5) {
 				uint64_t va = data.gpuAddress;
 				words[2] = va + 1024;

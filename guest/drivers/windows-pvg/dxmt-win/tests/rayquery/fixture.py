@@ -72,3 +72,11 @@ for name, srv, uav in [('descriptors', (3, 0, 0), (4, 8, 0)),
 edge = b''.join(words(0, key(n), key(n)) for n in ('Generate', 'Ignore'))
 packet = words(0x52585650, 1, 1, 0, 1, 2, 0, 0) + edge + words(len(lib)) + lib
 (out / 'edge.rt').write_bytes(packet)
+
+shader('typed', 0x60063, Path(__file__).with_name('typed.ll').read_text())
+lib = (out / 'typed.dxil').read_bytes()
+rg = key('Generate')
+local = words(rg, 0, 0, 0x10, 0, 2) + words(rg, 0, 0, 0x211, 0, 1) + words(rg, 0, 0, 0x13, 8, 1)
+packet = words(0x52585650, 1, 1, 0, 1, 1, 3, 0) + words(0, rg, rg) + local + words(len(lib)) + lib
+(out / 'typed.rt').write_bytes(packet)
+(out / 'empty.rts').write_bytes(chunk(b'RTS0', words(1, 0, 24, 0, 24, 0)))
