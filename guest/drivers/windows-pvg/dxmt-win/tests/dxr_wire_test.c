@@ -203,6 +203,24 @@ int main(void)
 	cmd.dst = 0x13000;
 	wm_rt_encode(&e, &cmd);
 	assert(!cb.failed && barriers >= 9 && creates == 4 && cb.as_geometries == 3);
+	// The same application VA may be reused for a larger clone, then a
+	// top-level clone, then a BLAS. The host fixes type and size at CREATE.
+	uint32_t old = wm_rt_lookup(1, cmd.dst)->id;
+	const uint64_t sources[] = {0x10000, 0x11000, 0x10000};
+	for (uint32_t i = 0; i < 3; i++) {
+		cmd.src = sources[i];
+		struct wm_rt_storage *source = wm_rt_lookup(1, cmd.src);
+		wm_rt_encode(&e, &cmd);
+		c = (void *)(records + words - KOSM_WORDS(*c));
+		struct wm_rt_storage *current = wm_rt_lookup(1, cmd.dst);
+		assert(!cb.failed && c->src == source->id && c->dst == current->id && current->id != old);
+		assert(current->type == source->type && current->size == source->size);
+		assert(creates == i + 5 && destroys == i + 1);
+		old = current->id;
+	}
+	// Replaying the same copy can reuse the storage without another round trip.
+	wm_rt_encode(&e, &cmd);
+	assert(!cb.failed && creates == 7 && destroys == 3 && wm_rt_lookup(1, cmd.dst)->id == old);
 	wm_rt_free_buffer(&buffer.u.kosm, 10);
 	assert(destroys == creates && !wm_rt_lookup(1, cmd.src));
 	puts("RT v2 query/cache, build/refit, TLAS, postbuild, compact, clone and retirement passed");
