@@ -1,0 +1,13 @@
+diff --git a/src/d3d12/d3d12_device.cpp b/src/d3d12/d3d12_device.cpp
+index ddb213d..155ce4d 100644
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -1393,7 +1393,7 @@ public:
+   CheckDriverMatchingIdentifier(
+       D3D12_SERIALIZED_DATA_TYPE Type, const D3D12_SERIALIZED_DATA_DRIVER_MATCHING_IDENTIFIER *pIdentifier
+   ) {
+-    return D3D12_DRIVER_MATCHING_IDENTIFIER_UNRECOGNIZED;
++    return D3D12_DRIVER_MATCHING_IDENTIFIER_UNSUPPORTED_TYPE;
+   }
+
+   WMT::ResidencySet

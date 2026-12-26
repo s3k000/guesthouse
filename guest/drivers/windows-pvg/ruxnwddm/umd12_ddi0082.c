@@ -9,8 +9,8 @@
 // grew at its end is passed to the 0022 function as its older self.
 //
 // New slots left as logged stubs (umd12_stubs.c), each matched by a cap we
-// report as absent: scheduling groups, meta commands, ray tracing state
-// objects, sampler feedback, mesh and amplification shaders, depth bounds,
+// report as absent: scheduling groups, meta commands, sampler
+// feedback, mesh and amplification shaders, depth bounds,
 // programmable sample positions, protected sessions, view instancing,
 // shading rate, WriteBufferImmediate. ResolveSubresourceRegion is the one
 // an application may call regardless; it is logged when first called and
@@ -268,6 +268,18 @@ SAME_SLOT(RT_DDI_GEOMETRY, RT_GEOMETRY, Triangles.IndexBuffer);
 SAME_SLOT(RT_DDI_GEOMETRY, RT_GEOMETRY, AABBs.AABBs);
 SAME_SLOT(RT_DDI_POST, RT_POST, InfoType);
 
+// RT v2 has no portable on-disk representation. A stub returning zero
+// would claim an arbitrary serialized object was compatible with this GPU.
+static D3D12DDI_DRIVER_MATCHING_IDENTIFIER_STATUS APIENTRY rt_check_identifier(
+		D3D12DDI_HDEVICE h, D3D12DDI_SERIALIZED_DATA_TYPE type,
+		const D3D12DDI_SERIALIZED_DATA_DRIVER_MATCHING_IDENTIFIER_0054 *id)
+{
+	(void)h;
+	(void)type;
+	(void)id;
+	return D3D12DDI_DRIVER_MATCHING_IDENTIFIER_UNSUPPORTED_TYPE;
+}
+
 static void APIENTRY get_rt_as_prebuild_info(D3D12DDI_HDEVICE h, const RT_DDI_INPUTS *inputs,
 		D3D12DDI_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO_0054 *out)
 {
@@ -380,6 +392,7 @@ void umd12_fill_device_core_0080(D3D12DDI_DEVICE_FUNCS_CORE_0080 *f)
 	f->pfnGetPipelineStackSize = rt_pipeline_stack;
 	f->pfnSetPipelineStackSize = rt_set_stack;
 	f->pfnGetRaytracingAccelerationStructurePrebuildInfo = get_rt_as_prebuild_info;
+	f->pfnCheckDriverMatchingIdentifier = rt_check_identifier;
 
 	f->pfnCalcPrivateCommandQueueSize = calc_queue_size;
 	f->pfnCreateCommandQueue = create_queue;
