@@ -17,6 +17,7 @@
 ;   4 draw_words    4 (draw), 5 (indexed draw) or 3 (dispatch)
 ;   5 root_words    words per copy of the root arguments
 ;   6 op_count      root-argument copies below
+;   7 rays          DispatchRays width, height, depth to 8x8x1 threadgroups
 ;   8 + 4k          op k: source word in the command, destination word in
 ;                   the root arguments, word count
 source_filename = "ruxn_helpers"
@@ -52,14 +53,42 @@ read_count:
 
 have_count:
   %n = phi i32 [ %max, %body ], [ %counted, %read_count ]
-  %valid = icmp ult i32 %i, %n
+  %active = icmp ult i32 %i, %n
   %rec = mul i32 %i, %stride
   %out = mul i32 %i, %draw_words
   %rec_src = add i32 %rec, %draw_src
+  %ray_p = getelementptr inbounds i32, i32 addrspace(1)* %params, i64 7
+  %mode = load i32, i32 addrspace(1)* %ray_p, align 4
+  %rays = icmp ne i32 %mode, 0
+  br i1 %rays, label %dimensions, label %checked
+
+dimensions:
+  %r64 = zext i32 %rec_src to i64
+  %x_p = getelementptr inbounds i32, i32 addrspace(1)* %args, i64 %r64
+  %y_p = getelementptr inbounds i32, i32 addrspace(1)* %x_p, i64 1
+  %z_p = getelementptr inbounds i32, i32 addrspace(1)* %x_p, i64 2
+  %x = load i32, i32 addrspace(1)* %x_p, align 4
+  %y = load i32, i32 addrspace(1)* %y_p, align 4
+  %z = load i32, i32 addrspace(1)* %z_p, align 4
+  %x64 = zext i32 %x to i64
+  %y64 = zext i32 %y to i64
+  %z64 = zext i32 %z to i64
+  %xy = mul i64 %x64, %y64
+  %xyz = mul i64 %xy, %z64
+  %plane_ok = icmp ule i64 %xy, 1073741824
+  %size_ok = icmp ule i64 %xyz, 1073741824
+  %not_empty = icmp ne i64 %xyz, 0
+  %max_ok = and i1 %plane_ok, %size_ok
+  %limit = and i1 %max_ok, %not_empty
+  br label %checked
+
+checked:
+  %ok = phi i1 [ true, %have_count ], [ %limit, %dimensions ]
+  %valid = and i1 %ok, %active
   br label %draw_head
 
 draw_head:
-  %w = phi i32 [ 0, %have_count ], [ %w_next, %draw_body ]
+  %w = phi i32 [ 0, %checked ], [ %w_next, %draw_body ]
   %more_w = icmp ult i32 %w, %draw_words
   br i1 %more_w, label %draw_body, label %ops_start
 
@@ -68,7 +97,12 @@ draw_body:
   %s64 = zext i32 %s to i64
   %sp = getelementptr inbounds i32, i32 addrspace(1)* %args, i64 %s64
   %v = load i32, i32 addrspace(1)* %sp, align 4
-  %vv = select i1 %valid, i32 %v, i32 0
+  %is_xy = icmp ult i32 %w, 2
+  %tiles = and i1 %is_xy, %rays
+  %round = add i32 %v, 7
+  %groups = lshr i32 %round, 3
+  %converted = select i1 %tiles, i32 %groups, i32 %v
+  %vv = select i1 %valid, i32 %converted, i32 0
   %d = add i32 %out, %w
   %d64 = zext i32 %d to i64
   %dp = getelementptr inbounds i32, i32 addrspace(1)* %draws, i64 %d64
