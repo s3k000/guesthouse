@@ -94,6 +94,7 @@ extern const D3D12_HEAP_PROPERTIES rt_upload_heap;
 extern const D3D12_HEAP_PROPERTIES rt_readback_heap;
 
 /* Context & environment helpers (d3d12rt.c) */
+HRESULT rt_create_factory(REFIID riid, void **out);
 int rt_open(const char *mode, UINT width, UINT height, UINT timeout_ms, const char *out_dir,
 	    bool force_dxr, struct rt_ctx *c);
 bool rt_tier_ok(const struct rt_ctx *c, D3D12_RAYTRACING_TIER need);
@@ -171,7 +172,45 @@ int case_rt_recursion(struct rt_ctx *c);
 int case_rt_instances(struct rt_ctx *c);
 int case_rt_indirect(struct rt_ctx *c);
 
-/* Benchmark (d3d12rt_bench.c) */
+/* Game-stress correctness cases (d3d12rt_stress.c) */
+int case_rt_many_hg(struct rt_ctx *c);
+int case_rt_many_inst(struct rt_ctx *c);
+int case_rt_tex_sample(struct rt_ctx *c);
+int case_rt_async_multi(struct rt_ctx *c);
+int case_rt_big_payload(struct rt_ctx *c);
+
+/* Shared benchmark scene helpers & benchmark (d3d12rt_bench.c) */
+#define RT_BENCH_SBT_STRIDE 64u
+
+struct rt_bench_cb {
+	float cam_pos[4], cam_right[4], cam_up[4], cam_fwd[4];
+	float light_pos[4], light_col[4], dyn_offset[4];
+	UINT width, height, frame_idx, static_tri_count;
+};
+
+struct rt_bench_mesh {
+	float *verts;
+	UINT *indices;
+	UINT vcount, icount;
+};
+
+void rt_bench_mesh_free(struct rt_bench_mesh *m);
+int rt_bench_build_static(UINT target_tris, struct rt_bench_mesh *m);
+int rt_bench_build_dyn(struct rt_bench_mesh *m, float cx, float cy, float cz, float rad);
+void rt_bench_fill_cb(struct rt_bench_cb *cb, UINT w, UINT h, UINT frame, UINT static_tris, float dyn_y);
+int rt_bench_make_rs(struct rt_ctx *c, ID3D12RootSignature **out);
+int rt_bench_fill_sbt(struct rt_ctx *c, ID3D12StateObjectProperties *props,
+		      const WCHAR *const *names, UINT count, ID3D12Resource **out);
+int rt_bench_upload_default(struct rt_ctx *c, const void *data, UINT64 bytes,
+			    D3D12_RESOURCE_STATES final_state, ID3D12Resource **out);
+void rt_bench_set_tri_geom(D3D12_RAYTRACING_GEOMETRY_DESC *g, ID3D12Resource *vb, UINT vc,
+			   ID3D12Resource *ib, UINT ic);
+int rt_bench_alloc_as(struct rt_ctx *c,
+		      const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS *in,
+		      struct rt_as_buf *as);
 int case_bench(struct rt_ctx *c, int argc, char **argv);
+
+/* Windowed DXGI swap-chain benchmark (d3d12rt_win.c) */
+int case_window(struct rt_ctx *c, int argc, char **argv);
 
 #endif

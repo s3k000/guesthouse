@@ -10,4 +10,7 @@
 #include "rt_shader_rt_lib_features.h"
 #include "rt_shader_rt_lib_recursion.h"
 #include "rt_shader_rt_lib_bench.h"
+#include "rt_shader_rt_ps_tonemap.h"
+#include "rt_shader_rt_lib_tex.h"
+#include "rt_shader_rt_lib_stress.h"
 #endif

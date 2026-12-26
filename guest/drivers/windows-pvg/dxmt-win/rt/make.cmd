@@ -22,6 +22,9 @@ if not exist "%OUT%" mkdir "%OUT%"
 "%DXC%" -T lib_6_3 -Fo "%OUT%\rt_lib_features.cso"  "%HERE%rt_features.hlsl"  || exit /b 1
 "%DXC%" -T lib_6_3 -Fo "%OUT%\rt_lib_recursion.cso" "%HERE%rt_recursion.hlsl" || exit /b 1
 "%DXC%" -T lib_6_3 -Fo "%OUT%\rt_lib_bench.cso"     "%HERE%rt_bench.hlsl"     || exit /b 1
+"%DXC%" -T ps_6_0 -E ps_main -Fo "%OUT%\rt_ps_tonemap.cso" "%HERE%rt_tonemap.hlsl" || exit /b 1
+"%DXC%" -T lib_6_3 -Fo "%OUT%\rt_lib_tex.cso"       "%HERE%rt_tex.hlsl"       || exit /b 1
+"%DXC%" -T lib_6_3 -Fo "%OUT%\rt_lib_stress.cso"    "%HERE%rt_stress.hlsl"    || exit /b 1
 
-echo OK: all 8 DXIL blobs compiled into %OUT%
+echo OK: all 11 DXIL blobs compiled into %OUT%
 exit /b 0

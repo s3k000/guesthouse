@@ -30,6 +30,9 @@ else
 	"$dxc" -T lib_6_3 -Fo "$cso_dir/rt_lib_features.cso"  "$here/rt_features.hlsl" > /dev/null
 	"$dxc" -T lib_6_3 -Fo "$cso_dir/rt_lib_recursion.cso" "$here/rt_recursion.hlsl" > /dev/null
 	"$dxc" -T lib_6_3 -Fo "$cso_dir/rt_lib_bench.cso"     "$here/rt_bench.hlsl" > /dev/null
+	"$dxc" -T ps_6_0 -E ps_main -Fo "$cso_dir/rt_ps_tonemap.cso" "$here/rt_tonemap.hlsl" > /dev/null
+	"$dxc" -T lib_6_3 -Fo "$cso_dir/rt_lib_tex.cso"       "$here/rt_tex.hlsl" > /dev/null
+	"$dxc" -T lib_6_3 -Fo "$cso_dir/rt_lib_stress.cso"    "$here/rt_stress.hlsl" > /dev/null
 fi
 
 python3 "$here/pack_headers.py" "$cso_dir" "$here"

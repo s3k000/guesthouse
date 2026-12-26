@@ -14,6 +14,9 @@ SHADERS = [
     "rt_lib_features",
     "rt_lib_recursion",
     "rt_lib_bench",
+    "rt_ps_tonemap",
+    "rt_lib_tex",
+    "rt_lib_stress",
 ]
 
 BYTES_PER_LINE = 16

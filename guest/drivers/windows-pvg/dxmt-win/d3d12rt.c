@@ -17,6 +17,11 @@ static PFN_RT_CREATE_FACTORY pfn_create_factory;
 static PFN_D3D12_CREATE_DEVICE pfn_create_device;
 static PFN_RT_SERIALIZE_RS pfn_serialize_rs;
 
+HRESULT rt_create_factory(REFIID riid, void **out)
+{
+	return pfn_create_factory ? pfn_create_factory(riid, out) : E_FAIL;
+}
+
 const D3D12_HEAP_PROPERTIES rt_default_heap = { D3D12_HEAP_TYPE_DEFAULT, 0, 0, 1, 1 };
 const D3D12_HEAP_PROPERTIES rt_upload_heap = { D3D12_HEAP_TYPE_UPLOAD, 0, 0, 1, 1 };
 const D3D12_HEAP_PROPERTIES rt_readback_heap = { D3D12_HEAP_TYPE_READBACK, 0, 0, 1, 1 };
@@ -574,11 +579,16 @@ static const struct case_entry g_cases[] = {
 	{ "rt_instances",      case_rt_instances,      true  },
 	{ "rt_indirect",       case_rt_indirect,       true  },
 	{ "rt_vformats",       case_rt_vformats,       true  },
+	{ "rt_many_hg",        case_rt_many_hg,        true  },
+	{ "rt_many_inst",      case_rt_many_inst,      true  },
+	{ "rt_tex_sample",     case_rt_tex_sample,     true  },
+	{ "rt_async_multi",    case_rt_async_multi,    true  },
+	{ "rt_big_payload",    case_rt_big_payload,    true  },
 };
 
 static void print_usage(void)
 {
-	printf("usage: d3d12rt [system|warp|dxmt] CASE|all|bench|list [options]\n"
+	printf("usage: d3d12rt [system|warp|dxmt] CASE|all|stress|bench|window|list [options]\n"
 	       "options:\n"
 	       "  --out DIR       output folder for .ppm / .txt / .csv (default: .)\n"
 	       "  --width N       image width for test cases (default: 64)\n"
@@ -591,7 +601,13 @@ static void print_usage(void)
 	       "  --frames N      timed frames per run (default: 6)\n"
 	       "  --warmup N      warm-up frames excluded (default: 2)\n"
 	       "  --runs N        measured runs per config (default: 3)\n"
-	       "  --batch-ms MS   target ms per batched CPU-fence phase (default: 200)\n");
+	       "  --batch-ms MS   target ms per batched CPU-fence phase (default: 200)\n"
+	       "window options:\n"
+	       "  --res WxH       target swap-chain resolution (default: 1280x720)\n"
+	       "  --resize WxH    initial size before single resize to --res (auto if omitted)\n"
+	       "  --seconds N     timed duration at target size in seconds (default: 5)\n"
+	       "  --tris N        triangle target for bench scene (default: 65536)\n"
+	       "  --sync 0|1      DXGI Present sync interval (default: 0)\n");
 }
 
 int main(int argc, char **argv)
@@ -612,7 +628,7 @@ int main(int argc, char **argv)
 	if (!strcmp(argv[argi], "list")) {
 		for (size_t i = 0; i < ARRAYSIZE(g_cases); i++)
 			printf("%s\n", g_cases[i].name);
-		printf("bench\nall\n");
+		printf("stress\nbench\nwindow\nall\n");
 		return 0;
 	}
 	if (!strcmp(argv[argi], "system") || !strcmp(argv[argi], "warp") || !strcmp(argv[argi], "dxmt")) {
@@ -650,6 +666,31 @@ int main(int argc, char **argv)
 	if (!strcmp(target, "bench")) {
 		rc = case_bench(&c, argc - bench_argi, argv + bench_argi);
 		printf("CASE bench: %s\n", rc == 0 ? "PASS" : "FAIL");
+	} else if (!strcmp(target, "window")) {
+		rc = case_window(&c, argc - bench_argi, argv + bench_argi);
+		printf("CASE window: %s\n", rc == 0 ? "PASS" : "FAIL");
+	} else if (!strcmp(target, "stress")) {
+		static const char *const snames[] = {
+			"rt_many_hg", "rt_many_inst", "rt_tex_sample", "rt_async_multi", "rt_big_payload"
+		};
+		int failed = 0, total = 0;
+		for (size_t s = 0; s < ARRAYSIZE(snames); s++) {
+			for (size_t i = 0; i < ARRAYSIZE(g_cases); i++) {
+				if (strcmp(g_cases[i].name, snames[s]) != 0)
+					continue;
+				total++;
+				printf("\n--- CASE %s ---\n", g_cases[i].name);
+				fflush(stdout);
+				int r = g_cases[i].fn(&c);
+				rt_debug_flush(&c);
+				printf("CASE %s: %s\n", g_cases[i].name, r == 0 ? "PASS" : "FAIL");
+				fflush(stdout);
+				if (r != 0)
+					failed++;
+			}
+		}
+		printf("\nd3d12rt stress summary: %d/%d passed (%d failed)\n", total - failed, total, failed);
+		rc = failed ? 1 : 0;
 	} else if (!strcmp(target, "all")) {
 		int failed = 0, total = 0;
 		for (size_t i = 0; i < ARRAYSIZE(g_cases); i++) {

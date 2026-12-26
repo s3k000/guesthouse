@@ -22,28 +22,16 @@
 #include "d3d12rt.h"
 #include "rt/rt_shaders.h"
 
-#define BENCH_SBT_STRIDE 64u
+#define BENCH_SBT_STRIDE RT_BENCH_SBT_STRIDE
 #define BENCH_MAX_RUNS 15
 
 enum bench_phase { PHASE_AS_BUILD = 0, PHASE_AS_UPDATE, PHASE_PRIMARY, PHASE_SHADOW, PHASE_BOUNCE, PHASE_COUNT };
-
-struct bench_cb {
-	float cam_pos[4], cam_right[4], cam_up[4], cam_fwd[4];
-	float light_pos[4], light_col[4], dyn_offset[4];
-	UINT width, height, frame_idx, static_tri_count;
-};
-
-struct bench_mesh {
-	float *verts;
-	UINT *indices;
-	UINT vcount, icount;
-};
 
 struct bench_state {
 	struct rt_ctx *c;
 	UINT target_tris, static_tris, total_tris;
 	UINT w, h;
-	struct bench_mesh smesh, dmesh;
+	struct rt_bench_mesh smesh, dmesh;
 	ID3D12Resource *svb, *sib, *dvb, *dib, *inst_buf;
 	ID3D12Resource *hit_pos, *hit_nm, *accum, *cb_buf;
 	ID3D12Resource *q_rb;
@@ -60,7 +48,7 @@ struct bench_state {
 	ID3D12GraphicsCommandList4 *cl;
 };
 
-static void mesh_free(struct bench_mesh *m)
+void rt_bench_mesh_free(struct rt_bench_mesh *m)
 {
 	free(m->verts);
 	free(m->indices);
@@ -81,7 +69,7 @@ static void push_quad(float *v, UINT *vc, UINT *idx, UINT *ic,
 }
 
 /* Closed Cornell box [-2, 2] x [-1.5, 1.5] x [-2.5, 2.5] + parametric torus. */
-static int build_static_scene(UINT target_tris, struct bench_mesh *m)
+int rt_bench_build_static(UINT target_tris, struct rt_bench_mesh *m)
 {
 	UINT torus_tris = target_tris > 12 ? target_tris - 12 : 64;
 	UINT seg_u = (UINT)ceil(sqrt((double)torus_tris * 0.5));
@@ -94,7 +82,7 @@ static int build_static_scene(UINT target_tris, struct bench_mesh *m)
 	m->verts = (float *)malloc((size_t)max_v * 3 * sizeof(float));
 	m->indices = (UINT *)malloc((size_t)max_i * sizeof(UINT));
 	if (!m->verts || !m->indices) {
-		mesh_free(m);
+		rt_bench_mesh_free(m);
 		return 1;
 	}
 	const float x0 = -2.0f, x1 = 2.0f, y0 = -1.5f, y1 = 1.5f, z0 = -2.5f, z1 = 2.5f;
@@ -145,7 +133,7 @@ static int build_static_scene(UINT target_tris, struct bench_mesh *m)
 }
 
 /* Dynamic UV sphere (~1024 tris) refitted each frame for AS update timing. */
-static int build_dyn_sphere(struct bench_mesh *m, float cx, float cy, float cz, float rad)
+int rt_bench_build_dyn(struct rt_bench_mesh *m, float cx, float cy, float cz, float rad)
 {
 	const UINT rings = 16, segs = 32;
 	const float pi = 3.14159265f;
@@ -154,7 +142,7 @@ static int build_dyn_sphere(struct bench_mesh *m, float cx, float cy, float cz, 
 	m->verts = (float *)malloc((size_t)(rings + 1) * segs * 3 * sizeof(float));
 	m->indices = (UINT *)malloc((size_t)rings * segs * 6 * sizeof(UINT));
 	if (!m->verts || !m->indices) {
-		mesh_free(m);
+		rt_bench_mesh_free(m);
 		return 1;
 	}
 	for (UINT i = 0; i <= rings; i++) {
@@ -180,7 +168,7 @@ static int build_dyn_sphere(struct bench_mesh *m, float cx, float cy, float cz, 
 	return 0;
 }
 
-static void fill_bench_cb(struct bench_cb *cb, UINT w, UINT h, UINT frame, UINT static_tris, float dyn_y)
+void rt_bench_fill_cb(struct rt_bench_cb *cb, UINT w, UINT h, UINT frame, UINT static_tris, float dyn_y)
 {
 	float t = (float)frame * 0.25f;
 	float cam_x = 0.45f * sinf(t);
@@ -230,7 +218,7 @@ static void median_spread(const double *vals, int n, double *med, double *lo, do
 	*med = (k & 1) ? tmp[k / 2] : 0.5 * (tmp[k / 2 - 1] + tmp[k / 2]);
 }
 
-static int make_bench_rs(struct rt_ctx *c, ID3D12RootSignature **out)
+int rt_bench_make_rs(struct rt_ctx *c, ID3D12RootSignature **out)
 {
 	D3D12_ROOT_PARAMETER p[7];
 	memset(p, 0, sizeof(p));
@@ -244,8 +232,8 @@ static int make_bench_rs(struct rt_ctx *c, ID3D12RootSignature **out)
 	return rt_make_rs(c, p, 7, D3D12_ROOT_SIGNATURE_FLAG_NONE, out);
 }
 
-static int fill_bench_sbt(struct rt_ctx *c, ID3D12StateObjectProperties *props,
-			  const WCHAR *const *names, UINT count, ID3D12Resource **out)
+int rt_bench_fill_sbt(struct rt_ctx *c, ID3D12StateObjectProperties *props,
+		      const WCHAR *const *names, UINT count, ID3D12Resource **out)
 {
 	unsigned char *mem = (unsigned char *)calloc(count, BENCH_SBT_STRIDE);
 	int rc = 1;
@@ -264,8 +252,8 @@ out:
 	return rc;
 }
 
-static int upload_to_default(struct rt_ctx *c, const void *data, UINT64 bytes,
-			     D3D12_RESOURCE_STATES final_state, ID3D12Resource **out)
+int rt_bench_upload_default(struct rt_ctx *c, const void *data, UINT64 bytes,
+			    D3D12_RESOURCE_STATES final_state, ID3D12Resource **out)
 {
 	ID3D12Resource *stg = NULL, *dst = NULL;
 	ID3D12CommandAllocator *alloc = NULL;
@@ -306,11 +294,11 @@ static void bench_free_state(struct bench_state *st)
 	RT_RELEASE(st->inst_buf); RT_RELEASE(st->dib); RT_RELEASE(st->dvb);
 	RT_RELEASE(st->sib); RT_RELEASE(st->svb);
 	rt_free_as(&st->tlas); rt_free_as(&st->dblas); rt_free_as(&st->sblas);
-	mesh_free(&st->dmesh); mesh_free(&st->smesh);
+	rt_bench_mesh_free(&st->dmesh); rt_bench_mesh_free(&st->smesh);
 }
 
-static void set_tri_geom(D3D12_RAYTRACING_GEOMETRY_DESC *g, ID3D12Resource *vb, UINT vc,
-			 ID3D12Resource *ib, UINT ic)
+void rt_bench_set_tri_geom(D3D12_RAYTRACING_GEOMETRY_DESC *g, ID3D12Resource *vb, UINT vc,
+			   ID3D12Resource *ib, UINT ic)
 {
 	g->Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
 	g->Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
@@ -323,9 +311,9 @@ static void set_tri_geom(D3D12_RAYTRACING_GEOMETRY_DESC *g, ID3D12Resource *vb, 
 	g->Triangles.VertexBuffer.StrideInBytes = 12;
 }
 
-static int alloc_as_for_inputs(struct rt_ctx *c,
-			       const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS *in,
-			       struct rt_as_buf *as)
+int rt_bench_alloc_as(struct rt_ctx *c,
+		      const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS *in,
+		      struct rt_as_buf *as)
 {
 	D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO pi = { 0 };
 	ID3D12Device5_GetRaytracingAccelerationStructurePrebuildInfo(c->dev5, in, &pi);
@@ -347,23 +335,23 @@ static int bench_init_state(struct rt_ctx *c, UINT target_tris, UINT w, UINT h, 
 	st->w = w;
 	st->h = h;
 
-	if (build_static_scene(target_tris, &st->smesh) ||
-	    build_dyn_sphere(&st->dmesh, 0.78f, -0.35f, 0.35f, 0.40f))
+	if (rt_bench_build_static(target_tris, &st->smesh) ||
+	    rt_bench_build_dyn(&st->dmesh, 0.78f, -0.35f, 0.35f, 0.40f))
 		return 1;
 	st->static_tris = st->smesh.icount / 3;
 	st->total_tris = st->static_tris + st->dmesh.icount / 3;
 
-	if (upload_to_default(c, st->smesh.verts, (UINT64)st->smesh.vcount * 12,
-			      D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, &st->svb) ||
-	    upload_to_default(c, st->smesh.indices, (UINT64)st->smesh.icount * 4,
-			      D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, &st->sib) ||
+	if (rt_bench_upload_default(c, st->smesh.verts, (UINT64)st->smesh.vcount * 12,
+				    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, &st->svb) ||
+	    rt_bench_upload_default(c, st->smesh.indices, (UINT64)st->smesh.icount * 4,
+				    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, &st->sib) ||
 	    rt_upload(c, st->dmesh.verts, (UINT64)st->dmesh.vcount * 12, &st->dvb) ||
-	    upload_to_default(c, st->dmesh.indices, (UINT64)st->dmesh.icount * 4,
-			      D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, &st->dib))
+	    rt_bench_upload_default(c, st->dmesh.indices, (UINT64)st->dmesh.icount * 4,
+				    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, &st->dib))
 		return 1;
 
-	set_tri_geom(&st->g_stat, st->svb, st->smesh.vcount, st->sib, st->smesh.icount);
-	set_tri_geom(&st->g_dyn, st->dvb, st->dmesh.vcount, st->dib, st->dmesh.icount);
+	rt_bench_set_tri_geom(&st->g_stat, st->svb, st->smesh.vcount, st->sib, st->smesh.icount);
+	rt_bench_set_tri_geom(&st->g_dyn, st->dvb, st->dmesh.vcount, st->dib, st->dmesh.icount);
 
 	st->in_s.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
 	st->in_s.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
@@ -379,9 +367,9 @@ static int bench_init_state(struct rt_ctx *c, UINT target_tris, UINT w, UINT h, 
 			 D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
 	st->in_t.NumDescs = 2;
 
-	if (alloc_as_for_inputs(c, &st->in_s, &st->sblas) ||
-	    alloc_as_for_inputs(c, &st->in_d, &st->dblas) ||
-	    alloc_as_for_inputs(c, &st->in_t, &st->tlas))
+	if (rt_bench_alloc_as(c, &st->in_s, &st->sblas) ||
+	    rt_bench_alloc_as(c, &st->in_d, &st->dblas) ||
+	    rt_bench_alloc_as(c, &st->in_t, &st->tlas))
 		return 1;
 
 	D3D12_RAYTRACING_INSTANCE_DESC insts[2];
@@ -414,7 +402,7 @@ static int bench_init_state(struct rt_ctx *c, UINT target_tris, UINT w, UINT h, 
 		   D3D12_RESOURCE_STATE_COPY_DEST, &st->q_rb))
 		return 1;
 
-	if (make_bench_rs(c, &st->rs))
+	if (rt_bench_make_rs(c, &st->rs))
 		return 1;
 	static const WCHAR *const exp_names[8] = {
 		L"BenchPrimaryRG", L"BenchShadowRG", L"BenchBounceRG",
@@ -444,11 +432,11 @@ static int bench_init_state(struct rt_ctx *c, UINT target_tris, UINT w, UINT h, 
 		return 1;
 	}
 	const WCHAR *hg_n[2] = { L"HitBenchPrimary", L"HitBenchBounce" };
-	if (fill_bench_sbt(c, st->props, &exp_names[0], 1, &st->rg0) ||
-	    fill_bench_sbt(c, st->props, &exp_names[1], 1, &st->rg1) ||
-	    fill_bench_sbt(c, st->props, &exp_names[2], 1, &st->rg2) ||
-	    fill_bench_sbt(c, st->props, &exp_names[3], 3, &st->ms) ||
-	    fill_bench_sbt(c, st->props, hg_n, 2, &st->hg))
+	if (rt_bench_fill_sbt(c, st->props, &exp_names[0], 1, &st->rg0) ||
+	    rt_bench_fill_sbt(c, st->props, &exp_names[1], 1, &st->rg1) ||
+	    rt_bench_fill_sbt(c, st->props, &exp_names[2], 1, &st->rg2) ||
+	    rt_bench_fill_sbt(c, st->props, &exp_names[3], 3, &st->ms) ||
+	    rt_bench_fill_sbt(c, st->props, hg_n, 2, &st->hg))
 		return 1;
 
 	if (rt_alloc_list(c, &st->alloc, &st->cl))
@@ -480,8 +468,8 @@ static void update_frame_inputs(struct bench_state *st, UINT fr)
 	}
 	ID3D12Resource_Unmap(st->dvb, 0, NULL);
 
-	struct bench_cb cb;
-	fill_bench_cb(&cb, st->w, st->h, fr, st->static_tris, dyn_y);
+	struct rt_bench_cb cb;
+	rt_bench_fill_cb(&cb, st->w, st->h, fr, st->static_tris, dyn_y);
 	void *cb_map = NULL;
 	ID3D12Resource_Map(st->cb_buf, 0, NULL, &cb_map);
 	memcpy(cb_map, &cb, sizeof(cb));
