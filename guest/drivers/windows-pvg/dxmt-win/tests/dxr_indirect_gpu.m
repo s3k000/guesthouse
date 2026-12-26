@@ -49,8 +49,8 @@ int main(int argc, char **argv)
 			assert(cb.status == MTLCommandBufferStatusCompleted);
 			for (unsigned i = 0; i != 4; ++i) {
 				bool skip = i >= *count || (rays && i == 1);
-				assert(groups[i*3] == (skip ? 0 : rays ? 3 : args[i*32+24]));
-				assert(groups[i*3+1] == (skip ? 0 : rays ? 1 : 8));
+				assert(groups[i*3] == (skip ? 0 : rays ? 2 : args[i*32+24]));
+				assert(groups[i*3+1] == (skip ? 0 : rays ? 2 : 8));
 				assert(groups[i*3+2] == (skip ? 0 : 2));
 				assert(roots[i*8+3] == (skip ? 0 : 100 + i));
 			}

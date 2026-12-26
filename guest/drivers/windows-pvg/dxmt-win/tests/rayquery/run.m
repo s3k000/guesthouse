@@ -194,7 +194,8 @@ int main(int argc, char **argv)
 			[enc useResource:tlas usage:MTLResourceUsageRead];
 			[enc useResource:data usage:MTLResourceUsageRead | MTLResourceUsageWrite];
 			[enc setBuffer:data offset:0 atIndex:0];
-			[enc dispatchThreadgroups:MTLSizeMake(8,8,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+			MTLSize group = i >= 5 ? MTLSizeMake(16,4,1) : MTLSizeMake(8,8,1);
+			[enc dispatchThreadgroups:MTLSizeMake(64/group.width,64/group.height,1) threadsPerThreadgroup:group];
 			[enc endEncoding];
 			submit(cb);
 			check((uint32_t *)(words + 512), argv[i]);

@@ -17,7 +17,7 @@
 ;   4 draw_words    4 (draw), 5 (indexed draw) or 3 (dispatch)
 ;   5 root_words    words per copy of the root arguments
 ;   6 op_count      root-argument copies below
-;   7 rays          DispatchRays width, height, depth to 8x8x1 threadgroups
+;   7 rays          DispatchRays width, height, depth to 16x4x1 threadgroups
 ;   8 + 4k          op k: source word in the command, destination word in
 ;                   the root arguments, word count
 source_filename = "ruxn_helpers"
@@ -99,8 +99,11 @@ draw_body:
   %v = load i32, i32 addrspace(1)* %sp, align 4
   %is_xy = icmp ult i32 %w, 2
   %tiles = and i1 %is_xy, %rays
-  %round = add i32 %v, 7
-  %groups = lshr i32 %round, 3
+  %is_x = icmp eq i32 %w, 0
+  %mask = select i1 %is_x, i32 15, i32 3
+  %shift = select i1 %is_x, i32 4, i32 2
+  %round = add i32 %v, %mask
+  %groups = lshr i32 %round, %shift
   %converted = select i1 %tiles, i32 %groups, i32 %v
   %vv = select i1 %valid, i32 %converted, i32 0
   %d = add i32 %out, %w
