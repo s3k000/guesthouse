@@ -124,7 +124,7 @@ static void check(const uint32_t *p, const char *path)
 int main(int argc, char **argv)
 {
 	@autoreleasepool {
-		assert(argc == 3 || argc == 5 || argc == 6);
+		assert(argc == 3 || argc == 5 || argc == 6 || argc == 8);
 		id<MTLDevice> device = MTLCreateSystemDefaultDevice();
 		assert(device.supportsRaytracing);
 		id<MTLCommandQueue> queue = [device newCommandQueue];
@@ -145,12 +145,12 @@ int main(int argc, char **argv)
 			if (!lib)
 				NSLog(@"%@", error);
 			assert(lib);
-			if (i == 5) {
+			if (i >= 5) {
 				uint64_t va = data.gpuAddress;
 				words[2] = va + 1024;
 				uint64_t *desc = words + 128;
 				desc[0] = va + 1152;
-				desc[1] = 32;
+				desc[1] = i == 5 ? 32 : 64;
 				desc[2] = va + 1216;
 				desc[3] = 32;
 				desc[4] = 32;
@@ -167,6 +167,15 @@ int main(int argc, char **argv)
 				words[(1280 + 37*32)/8] = KEY("Closest");
 				words[2560/8] = KEY("Callable");
 				words[2592/8] = 37;
+				if (i >= 6) {
+					// Global u0 is unbound. Only the local record can reach the output.
+					words[0] = words[32];
+					words[1] = 0;
+					words[1184/8] = i == 6 ? words[32] : va + 256;
+					words[1192/8] = i == 6 ? va + 4096 : 0;
+					words[36] = va + 4096;
+					words[37] = 64*64*16;
+				}
 			} else if (i > 2) {
 				draw(queue, lib, data, tlas, blas);
 				check((uint32_t *)(words + 512), argv[i]);

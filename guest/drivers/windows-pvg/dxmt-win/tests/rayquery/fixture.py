@@ -57,3 +57,11 @@ binding = words(key('Callable'), 1, 0, 1, 0, 1)
 packet = words(0x52585650, 1, 2, 0, 1, 4, 1, 0) + exports + binding + words(len(lib)) + lib
 (out / 'pipeline.rt').write_bytes(packet)
 (out / 'invalid.rt').write_bytes(packet[:-4])
+
+# t0/u0 in the ray-generation record. Descriptor tables carry a GPU VA,
+# followed by the same 32-byte entries as global tables, including metadata.
+for name, srv, uav in [('descriptors', (3, 0, 0), (4, 8, 0)),
+                       ('ranges', (0x10, 0, 1), (0x111, 0, 1))]:
+    local = words(key('Generate'), 0, 0, *srv) + words(key('Generate'), 0, 0, *uav)
+    packet = words(0x52585650, 1, 2, 0, 1, 4, 3, 0) + exports + binding + local + words(len(lib)) + lib
+    (out / (name + '.rt')).write_bytes(packet)
