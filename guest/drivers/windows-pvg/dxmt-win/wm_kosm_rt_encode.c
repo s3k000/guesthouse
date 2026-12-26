@@ -111,13 +111,17 @@ static bool build(struct wm_kosm_enc *e, const struct pvg_rt_command *cmd)
 		return false;
 	dst->flags = plan.flags;
 	dst->count = plan.count;
-	if (!prepare(e, dst, cmd, false))
+	// An in-place BLAS refit preserves the header's token, resource ID,
+	// size and type. Unlike a TLAS, it has no instance data to translate.
+	bool write_header = in->top || dst != src;
+	if (write_header && !prepare(e, dst, cmd, false))
 		return false;
 	for (uint32_t i = 0; g && i < in->count; i++)
 		if (g[i].primitives && kosm_u64_get(g[i].input) != in->geometries[i].input &&
 		    !repack(e, &in->geometries[i], &g[i]))
 			return false;
-	wm_kosm_emit_barrier(e->cb, KOSM_BARRIER_ENCODER_STAGES, KOSM_MTL_STAGE_DISPATCH, KOSM_MTL_STAGE_AS);
+	if (write_header || plan.preparation)
+		wm_kosm_emit_barrier(e->cb, KOSM_BARRIER_ENCODER_STAGES, KOSM_MTL_STAGE_DISPATCH, KOSM_MTL_STAGE_AS);
 	struct kosm_s_build_as2 *r = wm_kosm_stream_emit_fixed(e->cb, sizeof(*r));
 	if (!r)
 		return false;

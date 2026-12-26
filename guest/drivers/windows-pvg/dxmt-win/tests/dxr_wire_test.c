@@ -178,12 +178,14 @@ int main(void)
 	b = (void *)(records + words - KOSM_WORDS(*b));
 	assert(kosm_hdr_arg(b->hdr) == KOSM_AS2_UPDATE && b->src == blas && b->dst == blas);
 	assert(!kosm_u64_get(b->scratch_bytes) && queries == 1 && creates == 1);
+	assert(dispatches == 1); // No header kernel for an in-place BLAS refit.
 	cmd.dst += 0x1000;
 	cmd.inputs = (struct pvg_rt_inputs){.top = 1, .count = 4, .flags = 3, .instances = 0x30000};
 	wm_rt_encode(&e, &cmd);
 	b = (void *)(records + words - KOSM_WORDS(*b));
 	assert(!b->geometries.region && b->type == KOSM_AS2_TOP && kosm_u64_get(b->instances) == 0x20000);
 	assert(kosm_u64_get(b->scratch) == 0x20200 && creates == 2 && queries == 2);
+	assert(dispatches == 2); // Still translate every TLAS instance.
 	cmd.operation = PVG_RT_COMPACTED_SIZE;
 	cmd.dst = 0x40000;
 	uint32_t pos = words;
