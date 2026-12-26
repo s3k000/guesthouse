@@ -149,6 +149,7 @@ typedef struct umd12_command_list {
 	BOOL has_present;
 	BOOL closed;
 	struct umd12_tr_list *trace;	// its record and targets (umd12_trace_rec.c)
+	ID3D12GraphicsCommandList4 *inner4;	// DXR, owned until list destruction
 	ID3D12GraphicsCommandList2 *inner2;	// owned on first use, retained across Reset
 	ULONG64 write_tokens[UMD12_CL_SYNC_MAX];
 	UINT write_token_count;
