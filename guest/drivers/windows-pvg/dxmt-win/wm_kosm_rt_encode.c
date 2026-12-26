@@ -4,11 +4,12 @@
 #include "wm_kosm_enc_priv.h"
 #include "wm_kosm_rt.h"
 
-enum rt_kernel { RT_PREPARE, RT_REPACK, RT_SIZE, RT_COUNT };
+enum rt_kernel { RT_PREPARE, RT_REPACK, RT_SIZE, RT_CAPTURE, RT_COPY, RT_COUNT };
 
 static uint32_t pipeline(enum rt_kernel kernel)
 {
-	static const char *names[] = {"ruxn_rt_prepare", "ruxn_rt_repack", "ruxn_rt_size"};
+	static const char *names[] = {"ruxn_rt_prepare", "ruxn_rt_repack", "ruxn_rt_size",
+				      "ruxn_rt_capture", "ruxn_rt_copy"};
 	static uint32_t cache[RT_COUNT];
 	if (cache[kernel])
 		return cache[kernel];
@@ -76,6 +77,30 @@ static bool repack(struct wm_kosm_enc *e, const struct pvg_rt_geometry *input,
 	return dispatch(e, RT_REPACK, &p, sizeof(p), input->vertices);
 }
 
+static bool capture(struct wm_kosm_enc *e, uint64_t base, uint64_t offset, uint32_t i,
+		    const struct pvg_rt_geometry *in, uint32_t primitives)
+{
+	uint32_t count = primitives * (in->boxes ? 1u : 3u);
+	struct {
+		uint64_t base, desc, payload, src, indices, transform;
+		uint32_t count, stride, bytes, dst_stride, format, index_bytes, flags, vertices;
+	} p = {
+		base, sizeof(struct kosm_as_header) + (uint64_t)WM_RT_DESC_BYTES * i, offset,
+		in->input, in->indices, count ? in->transform : 0, count, (uint32_t)in->stride,
+		in->boxes ? 24 : wm_rt_format(in->format).size, wm_rt_capture_stride(in), in->format,
+		in->index_format == PVG_RT_R32_UINT ? 4u : in->index_format == PVG_RT_R16_UINT ? 2u : 0u,
+		in->flags, in->vertices,
+	};
+	_Static_assert(sizeof(p) == 80, "RTCapture");
+	return dispatch(e, RT_CAPTURE, &p, sizeof(p), count ? count : 1);
+}
+
+static bool copy_bytes(struct wm_kosm_enc *e, uint64_t dst, uint64_t src, uint64_t bytes)
+{
+	uint64_t p[] = {dst, src, bytes / 8};
+	return !bytes || (!(bytes & 7) && p[2] <= UINT32_MAX && dispatch(e, RT_COPY, p, sizeof(p), (uint32_t)p[2]));
+}
+
 static bool build(struct wm_kosm_enc *e, const struct pvg_rt_command *cmd)
 {
 	const struct pvg_rt_inputs *in = &cmd->inputs;
@@ -105,22 +130,31 @@ static bool build(struct wm_kosm_enc *e, const struct pvg_rt_command *cmd)
 	if (scratch && (scratch > UINT64_MAX - plan.preparation ||
 			!wm_rt_range(cmd->scratch, plan.preparation + scratch, KOSM_AS2_SCRATCH_ALIGN)))
 		return false;
-	uint64_t size = update ? src->size : sizes[0];
+	uint64_t size = update ? src->size : sizes[0] > plan.header ? sizes[0] : plan.header;
+	if (size < plan.header)
+		return false;
 	struct wm_rt_storage *dst = wm_rt_allocate(cmd->dst_buffer, cmd->dst, size, plan.type, false);
 	if (!dst)
 		return false;
 	dst->flags = plan.flags;
 	dst->count = plan.count;
+	dst->retained = plan.header;
 	// An in-place BLAS refit preserves the header's token, resource ID,
 	// size and type. Unlike a TLAS, it has no instance data to translate.
 	bool write_header = in->top || dst != src;
 	if (write_header && !prepare(e, dst, cmd, false))
 		return false;
-	for (uint32_t i = 0; g && i < in->count; i++)
+	uint64_t offset = sizeof(struct kosm_as_header) + (uint64_t)WM_RT_DESC_BYTES * in->count;
+	for (uint32_t i = 0; g && i < in->count; i++) {
+		const struct pvg_rt_geometry *input = &in->geometries[i];
+		if (!capture(e, cmd->dst, offset, i, input, g[i].primitives))
+			return false;
+		offset += wm_rt_capture_bytes(input, g[i].primitives);
 		if (g[i].primitives && kosm_u64_get(g[i].input) != in->geometries[i].input &&
 		    !repack(e, &in->geometries[i], &g[i]))
 			return false;
-	if (write_header || plan.preparation)
+	}
+	if (write_header || plan.preparation || g)
 		wm_kosm_emit_barrier(e->cb, KOSM_BARRIER_ENCODER_STAGES, KOSM_MTL_STAGE_DISPATCH, KOSM_MTL_STAGE_AS);
 	struct kosm_s_build_as2 *r = wm_kosm_stream_emit_fixed(e->cb, sizeof(*r));
 	if (!r)
@@ -144,7 +178,10 @@ static bool copy_structure(struct wm_kosm_enc *e, const struct pvg_rt_command *c
 	if (!src || cmd->src == cmd->dst || (compact && !(src->flags & KOSM_AS2_ALLOW_COMPACTION)))
 		return false;
 	struct wm_rt_storage *dst = wm_rt_allocate(cmd->dst_buffer, cmd->dst, src->size, src->type, compact);
-	if (!dst)
+	if (!dst || dst->size < src->retained)
+		return false;
+	dst->retained = src->retained;
+	if (src->type == KOSM_AS2_BOTTOM && !copy_bytes(e, cmd->dst + 64, cmd->src + 64, src->retained - 64))
 		return false;
 	dst->flags = src->flags;
 	dst->count = src->count;
@@ -178,7 +215,7 @@ static bool postbuild(struct wm_kosm_enc *e, const struct pvg_rt_command *cmd)
 		};
 		wm_kosm_emit_barrier(e->cb, KOSM_BARRIER_ENCODER_STAGES, KOSM_MTL_STAGE_AS, KOSM_MTL_STAGE_DISPATCH);
 	}
-	uint64_t minimum = sizeof(struct kosm_as_header) + (uint64_t)instances(src) * sizeof(uint32_t);
+	uint64_t minimum = src->retained;
 	uint64_t params[] = {cmd->dst, current && src->size > minimum ? src->size : minimum, current};
 	return dispatch(e, RT_SIZE, params, sizeof(params), 1);
 }

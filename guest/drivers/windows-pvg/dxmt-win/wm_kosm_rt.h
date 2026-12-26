@@ -6,7 +6,7 @@
 // The GPU-visible header is written by a dispatch for every build and copy.
 struct wm_rt_storage {
 	struct wm_rt_storage *next, *bucket_next;
-	uint64_t buffer, va, size, token, resource_id;
+	uint64_t buffer, va, size, token, resource_id, retained;
 	uint32_t id, type, flags, count;
 };
 

@@ -85,9 +85,9 @@ static void top(void)
 	struct pvg_rt_sizes result;
 	uint64_t sizes[] = {17, 257, 0};
 	assert(wm_rt_plan(&caps, &in, NULL, false, 0x5000, &p));
-	assert(p.type == KOSM_AS2_TOP && p.preparation == 512 && p.header == 80);
+	assert(p.type == KOSM_AS2_TOP && p.preparation == 512 && p.header == 336);
 	assert(p.flags == KOSM_AS2_ALLOW_UPDATE && wm_rt_sizes(&p, sizes, &result));
-	assert(result.result == 256 && result.build == 1024 && result.update == 512);
+	assert(result.result == 512 && result.build == 1024 && result.update == 512);
 	in.flags = 0;
 	assert(wm_rt_plan(&caps, &in, NULL, true, 0, &p));
 	assert(wm_rt_sizes(&p, sizes, &result) && !result.update);

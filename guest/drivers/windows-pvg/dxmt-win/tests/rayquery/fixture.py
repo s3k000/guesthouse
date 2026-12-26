@@ -73,6 +73,17 @@ edge = b''.join(words(0, key(n), key(n)) for n in ('Generate', 'Ignore'))
 packet = words(0x52585650, 1, 1, 0, 1, 2, 0, 0) + edge + words(len(lib)) + lib
 (out / 'edge.rt').write_bytes(packet)
 
+# Two equally oriented surfaces two ULPs apart. Left half starts 2^-18
+# inside the edge. Right half hits it exactly, without any shared vertices.
+layer = Path(__file__).with_name('pipeline.ll').read_text().replace(
+    '%ox = fadd float %xf, 5.000000e-01',
+    '%inside = icmp ult i32 %x, 32\n  %ox = select i1 %inside, float 0x3ED0000000000000, float 0.0'
+).replace('float %ox, float %oy, float -1.0', 'float %ox, float 0.25, float 0.0')
+shader('layer', 0x60063, layer)
+lib = (out / 'layer.dxil').read_bytes()
+packet = words(0x52585650, 1, 1, 0, 1, 2, 0, 0) + edge + words(len(lib)) + lib
+(out / 'layer.rt').write_bytes(packet)
+
 shader('typed', 0x60063, Path(__file__).with_name('typed.ll').read_text())
 lib = (out / 'typed.dxil').read_bytes()
 rg = key('Generate')

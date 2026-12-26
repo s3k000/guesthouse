@@ -14,23 +14,30 @@ struct RTParams {
 
 static inline void rt_prepare(constant RTParams &p, uint i) {
   device ulong *header = (device ulong *)p.dst;
+  ulong offset = 64 + ((4ul * p.count + 7) & ~7ul);
   if (i == 0) {
     header[0] = p.token;
     header[1] = p.resource_id;
     header[2] = p.size;
     header[3] = ulong(p.type) | (2ul << 32);
-    for (uint j = 4; j < 8; j++)
+    header[4] = p.type == 2 ? offset : 0ul;
+    for (uint j = 5; j < 8; j++)
       header[j] = 0;
   }
   if (i >= p.count)
     return;
   device uint *sbt = (device uint *)(header + 8);
+  device ulong *saved = (device ulong *)(p.dst + offset + 64ul * i);
   if (p.copy) {
+    for (uint k = 0; k < 8; ++k)
+      saved[k] = ((device const ulong *)(p.src + offset + 64ul * i))[k];
     sbt[i] = ((device const uint *)(p.src + 64))[i];
     return;
   }
   device const uint *src = p.pointers ? (device const uint *)((device const ulong *)p.src)[i]
                                       : (device const uint *)(p.src + 64ul * i);
+  for (uint k = 0; k < 8; ++k)
+    saved[k] = src ? ((device const ulong *)src)[k] : 0ul;
   device uint *out = (device uint *)(p.instances + 72ul * i);
   for (uint col = 0; col < 4; col++)
     for (uint row = 0; row < 3; row++)
@@ -44,6 +51,41 @@ static inline void rt_prepare(constant RTParams &p, uint i) {
   out[15] = id_mask & 0x00ffffffu;
   ((device ulong *)out)[8] = child ? *(device const ulong *)child : ~0ul;
   sbt[i] = child ? out[14] : 0u;
+}
+
+// Captured descriptors have D3D12_RAYTRACING_GEOMETRY_DESC layout.
+// Store relative offsets so compact and clone need no fixups.
+struct RTCapture {
+  ulong base, desc, payload, src, indices, transform;
+  uint count, stride, bytes, dst_stride, format, index_bytes, flags, vertices;
+};
+
+static inline void rt_capture(constant RTCapture &p, uint i) {
+  bool boxes = p.dst_stride == 24;
+  ulong skip = p.transform ? 48ul : 0ul;
+  if (!i) {
+    device ulong *d = (device ulong *)(p.base + p.desc);
+    d[0] = ulong(boxes) | (ulong(p.flags) << 32);
+    d[1] = boxes ? ulong(p.count) : (skip ? p.payload : 0ul);
+    d[2] = boxes ? p.payload : (ulong(p.format) << 32);
+    d[3] = boxes ? 24ul : (ulong(p.count) << 32);
+    d[4] = 0;
+    d[5] = boxes ? 0ul : p.payload + skip;
+    d[6] = boxes ? 0ul : ulong(p.dst_stride);
+    if (skip)
+      for (uint j = 0; j < 12; ++j)
+        ((device uint *)(p.base + p.payload))[j] = ((device const uint *)p.transform)[j];
+    if (p.count & 1u && p.dst_stride == 12)
+      *(device uint *)(p.base + p.payload + skip + ulong(p.count) * 12) = 0;
+  }
+  if (i >= p.count)
+    return;
+  uint index = p.index_bytes == 4 ? ((device const uint *)p.indices)[i] :
+               p.index_bytes == 2 ? ((device const ushort *)p.indices)[i] : i;
+  device const uchar *src = (device const uchar *)(p.src + ulong(index) * p.stride);
+  device uchar *dst = (device uchar *)(p.base + p.payload + skip + ulong(i) * p.dst_stride);
+  for (uint j = 0; j < 24 && j < p.dst_stride; ++j)
+    dst[j] = index < p.vertices && j < p.bytes ? src[j] : 0;
 }
 
 struct RTRepack {
@@ -63,6 +105,15 @@ static inline void rt_repack(constant RTRepack &p, uint i) {
 #ifdef __METAL_VERSION__
 [[kernel]] void ruxn_rt_prepare(constant RTParams &p [[buffer(0)]], uint i [[thread_position_in_grid]]) {
   rt_prepare(p, i);
+}
+
+[[kernel]] void ruxn_rt_capture(constant RTCapture &p [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  rt_capture(p, i);
+}
+
+[[kernel]] void ruxn_rt_copy(constant ulong *p [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  if (i < p[2])
+    ((device ulong *)p[0])[i] = ((device const ulong *)p[1])[i];
 }
 
 [[kernel]] void ruxn_rt_repack(constant RTRepack &p [[buffer(0)]], uint i [[thread_position_in_grid]]) {

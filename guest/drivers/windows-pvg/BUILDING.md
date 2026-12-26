@@ -146,7 +146,9 @@ stages can also run the one-triangle rendering and indirect argument tests.
 
 The rendering tests compare all 4096 pixels with a CPU reference. They cover
 inline queries through root SRVs and descriptor tables, a nested ray, a
-callable shader and local records supplying constants and buffer addresses.
+callable shader and local records supplying constants, buffer addresses,
+texture arrays, samplers and UAVs. An any-hit shader counts ignored
+intersections on a shared edge and two separate surfaces two ULPs apart.
 The indirect test checks the command count, overflow and root updates.
 
 For a Windows test, use the matching `ruxnd3d12.dll`, `ruxndxgi.dll` and

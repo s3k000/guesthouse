@@ -40,7 +40,7 @@ static inline struct wm_rt_format wm_rt_format(uint32_t dxgi)
 struct wm_rt_plan {
 	uint32_t type, flags, count;
 	uint64_t preparation; // prefix of scratch for packed geometry or instances
-	uint64_t header;      // includes TLAS hit group contributions
+	uint64_t header;      // header, contributions and self-contained build inputs
 };
 
 static inline uint64_t wm_rt_align(uint64_t bytes)
@@ -131,6 +131,26 @@ static inline bool wm_rt_geometry(const struct kosm_rt_caps *caps, const struct 
 	return true;
 }
 
+// Keep the GPU inputs in build order inside the AS allocation. Offsets in
+// each 56-byte D3D12 geometry descriptor are relative to the AS. Deindexing
+// keeps a primitive's two edge endpoints addressable after a refit or clone.
+#define WM_RT_DESC_BYTES 56u
+static inline uint64_t wm_rt_instances_offset(uint32_t count)
+{
+	return (sizeof(struct kosm_as_header) + 4ull * count + 7) & ~7ull;
+}
+
+static inline uint32_t wm_rt_capture_stride(const struct pvg_rt_geometry *g)
+{
+	return g->boxes ? 24 : g->format == PVG_RT_R32G32B32A32_FLOAT ? 16 : 12;
+}
+
+static inline uint64_t wm_rt_capture_bytes(const struct pvg_rt_geometry *g, uint32_t primitives)
+{
+	uint64_t count = (uint64_t)primitives * (g->boxes ? 1u : 3u);
+	return (count * wm_rt_capture_stride(g) + 7ull) / 8 * 8 + (g->transform && count ? 48 : 0);
+}
+
 static inline bool wm_rt_plan(const struct kosm_rt_caps *caps, const struct pvg_rt_inputs *in,
 			      struct kosm_as_geometry *g, bool query, uint64_t scratch,
 			      struct wm_rt_plan *plan)
@@ -149,7 +169,7 @@ static inline bool wm_rt_plan(const struct kosm_rt_caps *caps, const struct pvg_
 	if (in->top) {
 		if (in->count > caps->max_instances || in->count > PVG_RT_MAX_INSTANCES)
 			return false;
-		plan->header += (uint64_t)in->count * sizeof(uint32_t);
+		plan->header = wm_rt_instances_offset(in->count) + 64ull * in->count;
 		plan->preparation = wm_rt_align((uint64_t)in->count * sizeof(struct kosm_as_instance));
 		return query || !in->count ||
 			(wm_rt_range(in->instances, (uint64_t)in->count * (in->pointers ? 8u : 64u), 8) &&
@@ -158,11 +178,13 @@ static inline bool wm_rt_plan(const struct kosm_rt_caps *caps, const struct pvg_
 	if (in->count > caps->max_geometries || in->count > PVG_RT_MAX_GEOMETRIES ||
 	    (in->count && (!in->geometries || !g)))
 		return false;
+	plan->header += (uint64_t)WM_RT_DESC_BYTES * in->count;
 	uint64_t primitives = 0;
 	for (uint32_t i = 0; i < in->count; i++) {
 		if (!wm_rt_geometry(caps, &in->geometries[i], &g[i], query, scratch, &plan->preparation) ||
 		    g[i].type != g[0].type)
 			return false;
+		plan->header += wm_rt_capture_bytes(&in->geometries[i], g[i].primitives);
 		primitives += g[i].primitives;
 		if (primitives > caps->max_primitives || primitives > KOSM_AS2_PRIMITIVES_MOST)
 			return false;

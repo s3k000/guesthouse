@@ -28,14 +28,14 @@ struct wm_kosm_slab { int unused; };
 
 #include "../wm_kosm_rt.h"
 
-enum { K_BUFFER = 1, WK_BUFFER, MAX_IDS = 256 };
+enum { K_BUFFER = 1, WK_BUFFER, MAX_IDS = 512 };
 static struct object buffer;
 static struct wm_kosm_slab slab;
 static union { struct kosm_device_page dp; unsigned char data[4096]; } page;
 static struct kosm_as_geometry geometry[8];
 static uint64_t values[MAX_IDS];
 static uint32_t ids, queries, creates, destroys, dispatches, barriers;
-static uint32_t records[256], words;
+static uint32_t records[4096], words;
 
 static const struct kosm_device_page *wm_kosm_device_page(void) { return &page.dp; }
 static uint32_t wm_kosm_next_serial(void) { return 7; }
@@ -160,12 +160,17 @@ int main(void)
 	struct pvg_rt_geometry desc = {.vertices = 3, .format = PVG_RT_R32G32B32_FLOAT, .stride = 12, .input = 0x3000};
 	struct pvg_rt_command cmd = {.dst = 0x10000, .dst_buffer = 1, .scratch = 0x20000,
 		.inputs = {.flags = 3, .count = 1, .geometries = &desc}};
+	// This command can be recorded on a separate list before its
+	// source even exists. No host IDs may be baked into the packet.
+	struct pvg_rt_command replay = {.operation = PVG_RT_CLONE, .src_buffer = 1, .dst_buffer = 1,
+		.src = 0x13000, .dst = 0x15000};
+	assert(!wm_rt_lookup(1, replay.src));
 	struct pvg_rt_sizes sizes;
 	assert(!RuxnKosmQueryAs2(&cmd.inputs, &sizes));
 	page.dp.caps.features2 = KOSM_FEATURE2_RT_V2;
 	assert(RuxnKosmQueryAs2(&cmd.inputs, &sizes) && sizes.result == 4096 && sizes.build == 1280 && !sizes.update);
 	wm_rt_encode(&e, &cmd);
-	assert(cb.has_as && !cb.failed && creates == 1 && queries == 1 && dispatches == 1);
+	assert(cb.has_as && !cb.failed && creates == 1 && queries == 1 && dispatches == 2);
 	struct kosm_s_build_as2 *b = (void *)(records + words - KOSM_WORDS(*b));
 	assert(kosm_hdr_op(b->hdr) == KOSM_OP_S_BUILD_AS2 && !b->src && b->dst && b->geometries.region == 12);
 	assert(kosm_u64_get(geometry[0].input) == 0x3000 && kosm_u64_get(b->scratch) == 0x20000);
@@ -178,14 +183,14 @@ int main(void)
 	b = (void *)(records + words - KOSM_WORDS(*b));
 	assert(kosm_hdr_arg(b->hdr) == KOSM_AS2_UPDATE && b->src == blas && b->dst == blas);
 	assert(!kosm_u64_get(b->scratch_bytes) && queries == 1 && creates == 1);
-	assert(dispatches == 1); // No header kernel for an in-place BLAS refit.
+	assert(dispatches == 3); // Capture only, no header kernel for an in-place BLAS refit.
 	cmd.dst += 0x1000;
 	cmd.inputs = (struct pvg_rt_inputs){.top = 1, .count = 4, .flags = 3, .instances = 0x30000};
 	wm_rt_encode(&e, &cmd);
 	b = (void *)(records + words - KOSM_WORDS(*b));
 	assert(!b->geometries.region && b->type == KOSM_AS2_TOP && kosm_u64_get(b->instances) == 0x20000);
 	assert(kosm_u64_get(b->scratch) == 0x20200 && creates == 2 && queries == 2);
-	assert(dispatches == 2); // Still translate every TLAS instance.
+	assert(dispatches == 4); // Still translate every TLAS instance.
 	cmd.operation = PVG_RT_COMPACTED_SIZE;
 	cmd.dst = 0x40000;
 	uint32_t pos = words;
@@ -221,6 +226,26 @@ int main(void)
 	// Replaying the same copy can reuse the storage without another round trip.
 	wm_rt_encode(&e, &cmd);
 	assert(!cb.failed && creates == 7 && destroys == 3 && wm_rt_lookup(1, cmd.dst)->id == old);
+	// Reuse both addresses for alternating levels. Keep a constant
+	// working set and resolve the copy source anew on every execution.
+	for (uint32_t i = 0; i != 100; ++i) {
+		cmd.src = i % 2 ? 0x10000 : 0x11000;
+		wm_rt_encode(&e, &cmd);
+		wm_rt_encode(&e, &replay);
+		c = (void *)(records + words - KOSM_WORDS(*c));
+		struct wm_rt_storage *a = wm_rt_lookup(1, replay.src), *z = wm_rt_lookup(1, replay.dst);
+		assert(!cb.failed && creates - destroys == 5 && c->src == a->id && c->dst == z->id);
+		assert(z->count == (i % 2 ? 1u : 4u) && z->retained == (i % 2 ? 160u : 336u));
+	}
+	// Refitting a compacted BLAS in place uses its actual storage.
+	cmd.operation = PVG_RT_BUILD;
+	cmd.src = cmd.dst = 0x1f800;
+	cmd.inputs = (struct pvg_rt_inputs){.flags = 3 | PVG_RT_PERFORM_UPDATE, .count = 1, .geometries = &desc};
+	uint32_t compact = wm_rt_lookup(1, cmd.src)->id;
+	wm_rt_encode(&e, &cmd);
+	b = (void *)(records + words - KOSM_WORDS(*b));
+	assert(!cb.failed && kosm_hdr_arg(b->hdr) == KOSM_AS2_UPDATE && b->src == compact && b->dst == compact);
+	assert(wm_rt_lookup(1, cmd.dst)->size == 2048);
 	wm_rt_free_buffer(&buffer.u.kosm, 10);
 	assert(destroys == creates && !wm_rt_lookup(1, cmd.src));
 	puts("RT v2 query/cache, build/refit, TLAS, postbuild, compact, clone and retirement passed");

@@ -8,6 +8,7 @@
 using uint = uint32_t;
 using ulong = unsigned long;
 using uchar = unsigned char;
+using ushort = unsigned short;
 #define constant const
 #define device
 #include "../helpers/ruxn_dxr.metal"
@@ -18,7 +19,7 @@ int main()
 {
 	static_assert(sizeof(ulong) == 8 && sizeof(RTParams) == 64 && sizeof(RTRepack) == 32);
 	ulong child = 0x1234567887654321ul;
-	alignas(8) uint src[32] = {}, dst[36] = {}, header[20] = {}, clone[20] = {};
+	alignas(8) uint src[32] = {}, dst[36] = {}, header[50] = {}, clone[50] = {};
 	for (uint i = 0; i < 12; i++)
 		src[i] = i + 1;
 	src[12] = 0x7f123456;
@@ -45,11 +46,31 @@ int main()
 	p.token = 7;
 	rt_prepare(p, 0);
 	rt_prepare(p, 1);
+	assert(((ulong *)header)[4] == 72 && !memcmp(src, header + 34, 64));
+	assert(!memcmp(clone + 18, header + 18, 128));
 	assert(clone[0] == 7 && !clone[16] && clone[17] == 0x876543);
 	uchar bytes[] = {1, 2, 3, 4, 5}, packed[6] = {};
 	RTRepack repack{(ulong)bytes + 1, (ulong)packed, 2, 2, 2, 0};
 	for (uint i = 0; i < 3; i++)
 		rt_repack(repack, i);
 	assert(!memcmp(packed, bytes + 1, 4) && !packed[4] && !packed[5]);
+	static_assert(sizeof(RTCapture) == 80);
+	ulong saved[28] = {};
+	uint vertices[][4] = {{1, 2, 3, 0}, {4, 5, 6, 0}, {7, 8, 9, 0}};
+	ushort ix[] = {1, 2, 0};
+	RTCapture geometry{(ulong)saved, 64, 120, (ulong)vertices, (ulong)ix, (ulong)src,
+		3, 16, 12, 12, 6, 2, 1, 3};
+	for (uint i = 0; i < 4; ++i)
+		rt_capture(geometry, i);
+	assert(saved[8] == 1ul << 32 && saved[9] == 120 && saved[10] == 6ul << 32);
+	assert(saved[11] == 3ul << 32 && !saved[12] && saved[13] == 168 && saved[14] == 12);
+	assert(!memcmp(saved + 15, src, 48));
+	for (uint i = 0; i < 3; ++i)
+		assert(!memcmp((uint *)(saved + 21) + i * 3, vertices[ix[i]], 12));
+	geometry = {(ulong)saved, 64, 120, (ulong)src, 0, 0, 2, 64, 24, 24, 0, 0, 0, 2};
+	rt_capture(geometry, 0);
+	rt_capture(geometry, 1);
+	assert(saved[8] == 1 && saved[9] == 2 && saved[10] == 120 && saved[11] == 24);
+	assert(!memcmp(saved + 15, src, 24) && !memcmp(saved + 18, src + 16, 24));
 	puts("DXR GPU header, instance transposition, pointer arrays, clone and vertex repack passed");
 }

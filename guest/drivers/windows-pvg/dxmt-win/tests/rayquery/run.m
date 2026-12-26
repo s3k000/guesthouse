@@ -32,35 +32,50 @@ static id<MTLAccelerationStructure> build(id<MTLCommandQueue> queue,
 	return as;
 }
 
-static id<MTLAccelerationStructure> triangles(id<MTLCommandQueue> queue, bool quad)
+static id<MTLAccelerationStructure> triangles(id<MTLCommandQueue> queue, int test, id<MTLBuffer> data)
 {
 	const float tri[] = {8, 8, 0, 56, 8, 0, 32, 56, 0};
 	const float square[] = {0, 0, 0, 64, 0, 0, 64, 64, 0, 0, 0, 0, 64, 64, 0, 0, 64, 0};
-	const float *v = quad ? square : tri;
-	NSUInteger bytes = quad ? sizeof(square) : sizeof(tri);
+	const float layer[] = {0, 0, 1, 1, 0, 1, 0, 1, 1,
+		0, 0, 0x1.000004p0f, 1, 0, 0x1.000004p0f, 0, 1, 0x1.000004p0f};
+	const float reverse[] = {0, 0, 1, 1, 0, 1, 0, 1, 1,
+		0, 1, 0x1.000004p0f, -1, 0, 0x1.000004p0f, 0, 0, 0x1.000004p0f};
+	const float *v = test == 12 ? reverse : test >= 10 ? layer : test == 8 ? square : tri;
+	NSUInteger bytes = test == 8 || test >= 11 ? sizeof(square) : sizeof(tri);
+	if (data) {
+		// Mirror winemetal's retained, self-relative triangle layout.
+		uint64_t *words = data.contents;
+		words[68] = 72;
+		words[80] = words[88] = data.gpuAddress + 768;
+		words[(768 + 64 + 40)/8] = 128;
+		words[(768 + 64 + 48)/8] = 12;
+		memcpy(words + 896/8, v, bytes);
+	}
 	MTLAccelerationStructureTriangleGeometryDescriptor *geo =
 		[MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
 	geo.vertexBuffer = [queue.device newBufferWithBytes:v length:bytes options:MTLResourceStorageModeShared];
 	geo.vertexFormat = MTLAttributeFormatFloat3;
 	geo.vertexStride = 12;
-	geo.triangleCount = quad ? 2 : 1;
-	geo.opaque = !quad;
+	geo.triangleCount = bytes / 36;
+	geo.opaque = !test;
 	MTLPrimitiveAccelerationStructureDescriptor *desc = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
 	desc.geometryDescriptors = @[geo];
 	return build(queue, desc);
 }
 
-static id<MTLAccelerationStructure> instance(id<MTLCommandQueue> queue, id<MTLAccelerationStructure> blas)
+static id<MTLAccelerationStructure> instance(id<MTLCommandQueue> queue, id<MTLAccelerationStructure> blas, bool two)
 {
-	MTLAccelerationStructureUserIDInstanceDescriptor inst = {.mask = 255, .userID = 123};
+	MTLAccelerationStructureUserIDInstanceDescriptor inst[2] = {{.mask = 255, .userID = 123}};
 	for (unsigned i = 0; i != 3; ++i)
-		inst.transformationMatrix.columns[i].elements[i] = 1;
+		inst[0].transformationMatrix.columns[i].elements[i] = 1;
+	inst[1] = inst[0];
+	inst[1].transformationMatrix.columns[3].elements[2] = 0x1p-22f;
 	MTLInstanceAccelerationStructureDescriptor *desc = [MTLInstanceAccelerationStructureDescriptor descriptor];
 	desc.instanceDescriptorType = MTLAccelerationStructureInstanceDescriptorTypeUserID;
 	desc.instanceDescriptorBuffer = [queue.device newBufferWithBytes:&inst length:sizeof(inst)
 							       options:MTLResourceStorageModeShared];
-	desc.instanceDescriptorStride = sizeof(inst);
-	desc.instanceCount = 1;
+	desc.instanceDescriptorStride = sizeof(inst[0]);
+	desc.instanceCount = two ? 2 : 1;
 	desc.instancedAccelerationStructures = @[blas];
 	return build(queue, desc);
 }
@@ -183,12 +198,12 @@ static void typed(id<MTLCommandQueue> queue, id<MTLLibrary> lib, id<MTLBuffer> d
 int main(int argc, char **argv)
 {
 	@autoreleasepool {
-		assert(argc == 3 || argc == 5 || argc == 6 || argc == 8 || argc == 9 || argc == 10);
+		assert(argc == 3 || argc == 5 || argc == 6 || argc == 8 || argc == 9 || argc == 10 || argc == 13);
 		id<MTLDevice> device = MTLCreateSystemDefaultDevice();
 		assert(device.supportsRaytracing);
 		id<MTLCommandQueue> queue = [device newCommandQueue];
-		id<MTLAccelerationStructure> blas = triangles(queue, false);
-		id<MTLAccelerationStructure> tlas = instance(queue, blas);
+		id<MTLAccelerationStructure> blas = triangles(queue, 0, nil);
+		id<MTLAccelerationStructure> tlas = instance(queue, blas, false);
 		id<MTLBuffer> data = [device newBufferWithLength:4096+64*64*16 options:MTLResourceStorageModeShared];
 		uint64_t *words = data.contents;
 		words[1] = data.gpuAddress + 4096;
@@ -230,10 +245,11 @@ int main(int argc, char **argv)
 				words[(1280 + 37*32)/8] = KEY("Closest");
 				words[2560/8] = KEY("Callable");
 				words[2592/8] = 37;
-				if (i == 8) {
-					blas = triangles(queue, true);
-					tlas = instance(queue, blas);
-					words[0] = words[32];
+				if (i == 8 || i >= 10) {
+					blas = triangles(queue, i, data);
+					tlas = instance(queue, blas, i == 10);
+					words[0] = va + 512;
+					words[72] = (37ull << 32) | 37;
 					words[1] = va + 4096;
 					words[65] = tlas.gpuResourceID._impl;
 					words[(1280 + 37*32)/8] = (uint64_t)KEY("Ignore") << 32;
@@ -268,12 +284,13 @@ int main(int argc, char **argv)
 			[enc dispatchThreadgroups:MTLSizeMake(64/group.width,64/group.height,1) threadsPerThreadgroup:group];
 			[enc endEncoding];
 			submit(cb);
-			if (i == 8) {
+			if (i == 8 || i >= 10) {
 				const uint32_t *p = (uint32_t *)(words + 512);
 				unsigned errors = 0;
 				for (int pixel = 0; pixel < 4096; ++pixel)
-					errors += p[pixel*4] != 1;
-				fprintf(stderr, "%s: %u incorrect any-hit counts of 4096 pixels\n", argv[i], errors);
+					errors += p[pixel*4] != (i == 8 || (i == 12 && (pixel & 63) < 32) ? 1u : 2u);
+				fprintf(stderr, "%s (%d): %u incorrect any-hit counts of 4096 pixels, interior %u, edge %u\n",
+					argv[i], i, errors, p[0], p[128]);
 				if (errors)
 					return 1;
 				continue;
