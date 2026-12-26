@@ -7,6 +7,14 @@ tools=$1/.tools
 out=$2
 mkdir -p "$out"
 python3 "$here/fixture.py" "$out" "$tools/llvm15-mac/bin/llvm-as"
+# Windows DDI shader blobs have DXIL metadata and may lack RDAT.
+"$tools/airconv-mac/bin/airconvtest" --dxr-exports "$out/pipeline.dxil" > "$out/exports"
+printf '%s\n' Callable Closest Generate Miss > "$out/expected"
+LC_ALL=C sort "$out/exports" | cmp "$out/expected" -
+if "$tools/airconv-mac/bin/airconvtest" --dxr-exports "$out/query.dxil"; then
+    echo "compute shader accepted as a ray library" >&2
+    exit 1
+fi
 for kind in root table; do
     "$tools/airconv-mac/bin/airconvtest" "$out/query.dxil" "$out/$kind.metallib" cs_main "$out/$kind.rts"
     "$tools/airconv-mac/bin/airconvtest" "$out/pixel.dxil" "$out/ps-$kind.metallib" ps_main "$out/$kind.rts"

@@ -69,6 +69,7 @@ struct pvg_rt_command {
 #ifdef __cplusplus
 extern "C" {
 #endif
+WINEMETAL_API bool RuxnDXRLibraryExports(const void *, uint32_t, void *, bool (*)(void *, const char *));
 WINEMETAL_API bool RuxnKosmQueryAs2(const struct pvg_rt_inputs *, struct pvg_rt_sizes *);
 #ifdef __cplusplus
 }
