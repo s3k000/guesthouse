@@ -53,8 +53,10 @@ def key(name):
 shader('pipeline', 0x60063, Path(__file__).with_name('pipeline.ll').read_text())
 lib = (out / 'pipeline.dxil').read_bytes()
 exports = b''.join(words(0, key(n), key(n)) for n in ('Generate', 'Closest', 'Miss', 'Callable'))
-binding = words(key('Callable'), 1, 0, 1, 0, 1)
-packet = words(0x52585650, 1, 2, 0, 1, 4, 1, 0) + exports + binding + words(len(lib)) + lib
+# An inherited default precedes an explicit binding. Only Callable
+# overrides b0,space1 to read byte 32 instead of the default byte 36.
+binding = words(0, 1, 0, 1, 4, 1) + words(key('Callable'), 1, 0, 1, 0, 1)
+packet = words(0x52585650, 1, 2, 0, 1, 4, 2, 0) + exports + binding + words(len(lib)) + lib
 (out / 'pipeline.rt').write_bytes(packet)
 (out / 'invalid.rt').write_bytes(packet[:-4])
 
@@ -63,7 +65,7 @@ packet = words(0x52585650, 1, 2, 0, 1, 4, 1, 0) + exports + binding + words(len(
 for name, srv, uav in [('descriptors', (3, 0, 0), (4, 8, 0)),
                        ('ranges', (0x10, 0, 1), (0x111, 0, 1))]:
     local = words(key('Generate'), 0, 0, *srv) + words(key('Generate'), 0, 0, *uav)
-    packet = words(0x52585650, 1, 2, 0, 1, 4, 3, 0) + exports + binding + local + words(len(lib)) + lib
+    packet = words(0x52585650, 1, 2, 0, 1, 4, 4, 0) + exports + binding + local + words(len(lib)) + lib
     (out / (name + '.rt')).write_bytes(packet)
 
 # A non-opaque quad shares an exact diagonal. IgnoreHit still updates the payload.
