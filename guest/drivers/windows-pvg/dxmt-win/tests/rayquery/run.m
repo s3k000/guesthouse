@@ -198,7 +198,7 @@ static void typed(id<MTLCommandQueue> queue, id<MTLLibrary> lib, id<MTLBuffer> d
 int main(int argc, char **argv)
 {
 	@autoreleasepool {
-		assert(argc == 3 || argc == 5 || argc == 6 || argc == 8 || argc == 9 || argc == 10 || argc == 13);
+		assert(argc == 3 || argc == 5 || argc == 6 || argc == 8 || argc == 9 || argc == 10 || argc == 13 || argc == 14);
 		id<MTLDevice> device = MTLCreateSystemDefaultDevice();
 		assert(device.supportsRaytracing);
 		id<MTLCommandQueue> queue = [device newCommandQueue];
@@ -245,7 +245,13 @@ int main(int argc, char **argv)
 				words[(1280 + 37*32)/8] = KEY("Closest");
 				words[2560/8] = KEY("Callable");
 				words[2592/8] = 37;
-				if (i == 8 || i >= 10) {
+				if (i == 13) {
+					blas = triangles(queue, 0, nil);
+					tlas = instance(queue, blas, false);
+					words[65] = tlas.gpuResourceID._impl;
+					words[0] = va + 512;
+					words[1] = va + 4096;
+				} else if (i == 8 || i >= 10) {
 					blas = triangles(queue, i, data);
 					tlas = instance(queue, blas, i == 10);
 					words[0] = va + 512;
@@ -284,7 +290,14 @@ int main(int argc, char **argv)
 			[enc dispatchThreadgroups:MTLSizeMake(64/group.width,64/group.height,1) threadsPerThreadgroup:group];
 			[enc endEncoding];
 			submit(cb);
-			if (i == 8 || i >= 10) {
+			if (i == 13) {
+				uint32_t *p = (uint32_t *)(words + 512);
+				for (int pixel = 0; pixel < 4096; ++pixel)
+					if (p[pixel*4] == 31)
+						p[pixel*4] = 1;
+					else
+						assert(p[pixel*4] == 0);
+			} else if (i == 8 || i >= 10) {
 				const uint32_t *p = (uint32_t *)(words + 512);
 				unsigned errors = 0;
 				for (int pixel = 0; pixel < 4096; ++pixel)

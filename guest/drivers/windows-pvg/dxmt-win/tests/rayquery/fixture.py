@@ -68,6 +68,24 @@ for name, srv, uav in [('descriptors', (3, 0, 0), (4, 8, 0)),
     packet = words(0x52585650, 1, 2, 0, 1, 4, 4, 0) + exports + binding + local + words(len(lib)) + lib
     (out / (name + '.rt')).write_bytes(packet)
 
+# A callable at the deepest level must not consume any of the declared 31
+# TraceRay levels. Only closest-hit recursively issues a second ray.
+deep = Path(__file__).with_name('pipeline.ll').read_text()
+deep = deep.replace('  call void @dx.op.callShader.Payload(i32 159, i32 0, %Payload* %p)', """  %n = getelementptr %Payload, %Payload* %p, i32 0, i32 0
+  %prev = load i32, i32* %n
+  %count = add i32 %prev, 1
+  store i32 %count, i32* %n
+  %more = icmp ult i32 %count, 31
+  br i1 %more, label %again, label %last
+last:
+  call void @dx.op.callShader.Payload(i32 159, i32 0, %Payload* %p)
+  ret void
+again:""").replace('i32 0, i32 0, i32 0, i32 1, i32 0, float 32.0', 'i32 0, i32 255, i32 0, i32 1, i32 0, float 32.0')
+shader('deep', 0x60063, deep)
+depth_lib = (out / 'deep.dxil').read_bytes()
+packet = words(0x52585650, 1, 31, 0, 1, 4, 2, 0) + exports + binding + words(len(depth_lib)) + depth_lib
+(out / 'deep.rt').write_bytes(packet)
+
 # A non-opaque quad shares an exact diagonal. IgnoreHit still updates the payload.
 edge = b''.join(words(0, key(n), key(n)) for n in ('Generate', 'Ignore'))
 packet = words(0x52585650, 1, 1, 0, 1, 2, 0, 0) + edge + words(len(lib)) + lib
