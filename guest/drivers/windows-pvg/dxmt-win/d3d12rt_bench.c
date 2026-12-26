@@ -7,14 +7,15 @@
 //     and spread (min..max).
 //   - Two independent timing methods for all five phases (AS build, AS update,
 //     primary rays, shadow rays, 1 diffuse bounce):
-//       1) Per-frame GPU timestamps: one phase per command list and separate
-//          ExecuteCommandLists + Signal, preceded by a tiny baseline list so
-//          end-of-submission GPU clocks (Kosmodrom) and hardware counter heaps
-//          both yield phase deltas.
+//       1) Per-frame GPU hardware timestamps: bracketed EndQuery pairs around
+//          each phase in a single command list per frame, measuring true GPU
+//          stage times without inter-submission bubbles, plus CPU record time
+//          and per-frame wall time.
 //       2) Batched CPU-fence timing: N equal dispatches recorded in one list
 //          (calibrated until >= batch_ms, default 200 ms), timed on the CPU
 //          clock from ExecuteCommandLists to the fence event, divided by N.
-//          Gives an apples-to-apples metric across WARP, native, and vkd3d.
+//          Provides an independent apples-to-apples cross-check across WARP,
+//          native, and vkd3d-proton.
 //   - Reports per-phase Mrays/s (primary, shadow, bounce, total), CPU record
 //     time per frame, and per-frame wall time.
 
@@ -44,7 +45,7 @@ struct bench_state {
 	UINT w, h;
 	struct bench_mesh smesh, dmesh;
 	ID3D12Resource *svb, *sib, *dvb, *dib, *inst_buf;
-	ID3D12Resource *hit_pos, *hit_nm, *accum, *cb_buf, *dummy_buf;
+	ID3D12Resource *hit_pos, *hit_nm, *accum, *cb_buf;
 	ID3D12Resource *q_rb;
 	ID3D12QueryHeap *qheap;
 	struct rt_as_buf sblas, dblas, tlas;
@@ -55,8 +56,8 @@ struct bench_state {
 	D3D12_RAYTRACING_GEOMETRY_DESC g_stat, g_dyn;
 	D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS in_s, in_d, in_t;
 	D3D12_DISPATCH_RAYS_DESC dr_base;
-	ID3D12CommandAllocator *alloc[6];
-	ID3D12GraphicsCommandList4 *cl[6];
+	ID3D12CommandAllocator *alloc;
+	ID3D12GraphicsCommandList4 *cl;
 };
 
 static void mesh_free(struct bench_mesh *m)
@@ -294,15 +295,13 @@ out:
 
 static void bench_free_state(struct bench_state *st)
 {
-	for (int i = 0; i < 6; i++) {
-		RT_RELEASE(st->cl[i]);
-		RT_RELEASE(st->alloc[i]);
-	}
+	RT_RELEASE(st->cl);
+	RT_RELEASE(st->alloc);
 	RT_RELEASE(st->hg); RT_RELEASE(st->ms);
 	RT_RELEASE(st->rg2); RT_RELEASE(st->rg1); RT_RELEASE(st->rg0);
 	RT_RELEASE(st->props); RT_RELEASE(st->so); RT_RELEASE(st->rs);
 	RT_RELEASE(st->q_rb); RT_RELEASE(st->qheap);
-	RT_RELEASE(st->dummy_buf); RT_RELEASE(st->cb_buf);
+	RT_RELEASE(st->cb_buf);
 	RT_RELEASE(st->accum); RT_RELEASE(st->hit_nm); RT_RELEASE(st->hit_pos);
 	RT_RELEASE(st->inst_buf); RT_RELEASE(st->dib); RT_RELEASE(st->dvb);
 	RT_RELEASE(st->sib); RT_RELEASE(st->svb);
@@ -406,9 +405,7 @@ static int bench_init_state(struct rt_ctx *c, UINT target_tris, UINT w, UINT h, 
 	    rt_buf(c, &rt_default_heap, gbuf_bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
 		   D3D12_RESOURCE_STATE_UNORDERED_ACCESS, &st->accum) ||
 	    rt_buf(c, &rt_upload_heap, 256, D3D12_RESOURCE_FLAG_NONE,
-		   D3D12_RESOURCE_STATE_GENERIC_READ, &st->cb_buf) ||
-	    rt_buf(c, &rt_default_heap, 256, D3D12_RESOURCE_FLAG_NONE,
-		   D3D12_RESOURCE_STATE_COPY_DEST, &st->dummy_buf))
+		   D3D12_RESOURCE_STATE_GENERIC_READ, &st->cb_buf))
 		return 1;
 
 	D3D12_QUERY_HEAP_DESC qhd = { D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 8, 0 };
@@ -454,11 +451,9 @@ static int bench_init_state(struct rt_ctx *c, UINT target_tris, UINT w, UINT h, 
 	    fill_bench_sbt(c, st->props, hg_n, 2, &st->hg))
 		return 1;
 
-	for (int i = 0; i < 6; i++) {
-		if (rt_alloc_list(c, &st->alloc[i], &st->cl[i]))
-			return 1;
-		ID3D12GraphicsCommandList4_Close(st->cl[i]);
-	}
+	if (rt_alloc_list(c, &st->alloc, &st->cl))
+		return 1;
+	ID3D12GraphicsCommandList4_Close(st->cl);
 
 	st->dr_base.RayGenerationShaderRecord.SizeInBytes = BENCH_SBT_STRIDE;
 	st->dr_base.MissShaderTable.StartAddress = ID3D12Resource_GetGPUVirtualAddress(st->ms);
@@ -565,59 +560,33 @@ static void rec_ray_pass(struct bench_state *st, ID3D12GraphicsCommandList4 *cl,
 	rt_uav_barrier(cl, st->accum);
 }
 
-static int reset_cl(struct bench_state *st, int idx)
+static int reset_cl(struct bench_state *st)
 {
-	RT_CHECK("Reset(alloc)", ID3D12CommandAllocator_Reset(st->alloc[idx]));
-	RT_CHECK("Reset(cl)", ID3D12GraphicsCommandList4_Reset(st->cl[idx], st->alloc[idx], NULL));
-	return 0;
-}
-
-static int submit_cl_nosync(struct bench_state *st, int idx)
-{
-	ID3D12CommandList *lists[1] = { (ID3D12CommandList *)st->cl[idx] };
-	RT_CHECK("Close", ID3D12GraphicsCommandList4_Close(st->cl[idx]));
-	ID3D12CommandQueue_ExecuteCommandLists(st->c->queue, 1, lists);
-	/* Signal after each ExecuteCommandLists forces a distinct submission /
-	 * commit boundary for end-of-commit GPU clocks without stalling the CPU. */
-	RT_CHECK("Signal", ID3D12CommandQueue_Signal(st->c->queue, st->c->fence, ++st->c->fence_value));
-	return 0;
-}
-
-static int resolve_timestamps(struct bench_state *st, UINT count, UINT64 *out_ts)
-{
-	UINT64 *ts = NULL;
-	if (reset_cl(st, 5))
-		return 1;
-	ID3D12GraphicsCommandList4_ResolveQueryData(st->cl[5], st->qheap, D3D12_QUERY_TYPE_TIMESTAMP,
-						    0, count, st->q_rb, 0);
-	if (submit_cl_nosync(st, 5) || rt_wait(st->c, st->c->fence_value, "bench_resolve_ts"))
-		return 1;
-	RT_CHECK("Map(q_rb)", ID3D12Resource_Map(st->q_rb, 0, NULL, (void **)&ts));
-	memcpy(out_ts, ts, (size_t)count * sizeof(UINT64));
-	ID3D12Resource_Unmap(st->q_rb, 0, NULL);
+	RT_CHECK("Reset(alloc)", ID3D12CommandAllocator_Reset(st->alloc));
+	RT_CHECK("Reset(cl)", ID3D12GraphicsCommandList4_Reset(st->cl, st->alloc, NULL));
 	return 0;
 }
 
 static int run_batch_once(struct bench_state *st, enum bench_phase ph, UINT count, double *elapsed_ms)
 {
-	ID3D12CommandList *lists[1] = { (ID3D12CommandList *)st->cl[0] };
+	ID3D12CommandList *lists[1] = { (ID3D12CommandList *)st->cl };
 	static const char *const labels[PHASE_COUNT] = {
 		"batch_as_build", "batch_as_update", "batch_primary", "batch_shadow", "batch_bounce"
 	};
 
-	if (reset_cl(st, 0))
+	if (reset_cl(st))
 		return 1;
 	if (ph >= PHASE_PRIMARY)
-		rec_bind_rt(st, st->cl[0]);
+		rec_bind_rt(st, st->cl);
 	for (UINT i = 0; i < count; i++) {
 		if (ph == PHASE_AS_BUILD)
-			rec_as_build(st, st->cl[0]);
+			rec_as_build(st, st->cl);
 		else if (ph == PHASE_AS_UPDATE)
-			rec_as_update(st, st->cl[0]);
+			rec_as_update(st, st->cl);
 		else
-			rec_ray_pass(st, st->cl[0], ph);
+			rec_ray_pass(st, st->cl, ph);
 	}
-	RT_CHECK("Close(batch)", ID3D12GraphicsCommandList4_Close(st->cl[0]));
+	RT_CHECK("Close(batch)", ID3D12GraphicsCommandList4_Close(st->cl));
 
 	double t0 = rt_now_ms();
 	ID3D12CommandQueue_ExecuteCommandLists(st->c->queue, 1, lists);
@@ -716,70 +685,67 @@ static int run_bench_config(struct rt_ctx *c, UINT target_tris, UINT w, UINT h,
 	if (bench_init_state(c, target_tris, w, h, &st))
 		goto out;
 
-	/* Part 1: Per-frame GPU timestamps (one phase per ExecuteCommandLists) */
+	/* Part 1: Per-frame GPU hardware timestamps (single command list per frame) */
 	for (UINT run = 0; run < runs; run++) {
-		UINT64 ts[8] = { 0 };
+		UINT64 *ts = NULL;
 		update_frame_inputs(&st, 0);
 
-		/* Full AS build with tiny baseline list first */
-		if (reset_cl(&st, 0) || reset_cl(&st, 1))
+		if (reset_cl(&st))
 			goto out;
-		ID3D12GraphicsCommandList4_CopyBufferRegion(st.cl[0], st.dummy_buf, 0, st.cb_buf, 0, 16);
-		ID3D12GraphicsCommandList4_EndQuery(st.cl[0], st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
-		rec_as_build(&st, st.cl[1]);
-		ID3D12GraphicsCommandList4_EndQuery(st.cl[1], st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
-		if (submit_cl_nosync(&st, 0) || submit_cl_nosync(&st, 1) ||
-		    rt_wait(c, c->fence_value, "bench_as_build_ts") ||
-		    resolve_timestamps(&st, 2, ts))
+		ID3D12GraphicsCommandList4_EndQuery(st.cl, st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+		rec_as_build(&st, st.cl);
+		ID3D12GraphicsCommandList4_EndQuery(st.cl, st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+		ID3D12GraphicsCommandList4_ResolveQueryData(st.cl, st.qheap, D3D12_QUERY_TYPE_TIMESTAMP,
+							    0, 2, st.q_rb, 0);
+		if (rt_run_list(c, st.cl, "bench_as_build_ts"))
 			goto out;
+		ID3D12Resource_Map(st.q_rb, 0, NULL, (void **)&ts);
 		gpu_ms[PHASE_AS_BUILD][run] = (ts[1] >= ts[0]) ? (double)(ts[1] - ts[0]) * inv_freq_ms : 0.0;
+		ID3D12Resource_Unmap(st.q_rb, 0, NULL);
 
 		double sum_gpu[PHASE_COUNT] = { 0 }, sum_cpu = 0.0, sum_wall = 0.0;
 		for (UINT fr = 0; fr < warmup + frames; fr++) {
 			update_frame_inputs(&st, fr);
 
 			double t_cpu0 = rt_now_ms();
-			for (int i = 0; i < 5; i++) {
-				if (reset_cl(&st, i))
-					goto out;
-			}
-			/* CL 0: tiny baseline submit for start-of-frame GPU clock */
-			ID3D12GraphicsCommandList4_CopyBufferRegion(st.cl[0], st.dummy_buf, 0, st.cb_buf, 0, 16);
-			ID3D12GraphicsCommandList4_EndQuery(st.cl[0], st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
-			/* CL 1: AS update */
-			rec_as_update(&st, st.cl[1]);
-			ID3D12GraphicsCommandList4_EndQuery(st.cl[1], st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
-			/* CL 2: Primary rays */
-			rec_bind_rt(&st, st.cl[2]);
-			rec_ray_pass(&st, st.cl[2], PHASE_PRIMARY);
-			ID3D12GraphicsCommandList4_EndQuery(st.cl[2], st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 2);
-			/* CL 3: Shadow rays */
-			rec_bind_rt(&st, st.cl[3]);
-			rec_ray_pass(&st, st.cl[3], PHASE_SHADOW);
-			ID3D12GraphicsCommandList4_EndQuery(st.cl[3], st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 3);
-			/* CL 4: One diffuse bounce ray */
-			rec_bind_rt(&st, st.cl[4]);
-			rec_ray_pass(&st, st.cl[4], PHASE_BOUNCE);
-			ID3D12GraphicsCommandList4_EndQuery(st.cl[4], st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 4);
+			if (reset_cl(&st))
+				goto out;
+			ID3D12GraphicsCommandList4_EndQuery(st.cl, st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+			rec_as_update(&st, st.cl);
+			ID3D12GraphicsCommandList4_EndQuery(st.cl, st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
 
-			for (int i = 0; i < 5; i++) {
-				if (submit_cl_nosync(&st, i))
-					goto out;
-			}
+			rec_bind_rt(&st, st.cl);
+			ID3D12GraphicsCommandList4_EndQuery(st.cl, st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 2);
+			rec_ray_pass(&st, st.cl, PHASE_PRIMARY);
+			ID3D12GraphicsCommandList4_EndQuery(st.cl, st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 3);
+
+			ID3D12GraphicsCommandList4_EndQuery(st.cl, st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 4);
+			rec_ray_pass(&st, st.cl, PHASE_SHADOW);
+			ID3D12GraphicsCommandList4_EndQuery(st.cl, st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 5);
+
+			ID3D12GraphicsCommandList4_EndQuery(st.cl, st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 6);
+			rec_ray_pass(&st, st.cl, PHASE_BOUNCE);
+			ID3D12GraphicsCommandList4_EndQuery(st.cl, st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 7);
+
+			ID3D12GraphicsCommandList4_ResolveQueryData(st.cl, st.qheap, D3D12_QUERY_TYPE_TIMESTAMP,
+								    0, 8, st.q_rb, 0);
+			ID3D12GraphicsCommandList4_Close(st.cl);
+			ID3D12CommandList *lists[1] = { (ID3D12CommandList *)st.cl };
+			ID3D12CommandQueue_ExecuteCommandLists(c->queue, 1, lists);
 			double cpu_ms = rt_now_ms() - t_cpu0;
 
-			if (rt_wait(c, c->fence_value, "bench_frame_ts"))
+			if (FAILED(ID3D12CommandQueue_Signal(c->queue, c->fence, ++c->fence_value)) ||
+			    rt_wait(c, c->fence_value, "bench_frame_ts"))
 				goto out;
 			double wall_ms = rt_now_ms() - t_cpu0;
 
-			if (resolve_timestamps(&st, 5, ts))
-				goto out;
-
 			if (fr >= warmup) {
+				ID3D12Resource_Map(st.q_rb, 0, NULL, (void **)&ts);
 				for (int p = PHASE_AS_UPDATE; p < PHASE_COUNT; p++) {
-					UINT64 t_a = ts[p - 1], t_b = ts[p];
+					UINT64 t_a = ts[(p - 1) * 2], t_b = ts[(p - 1) * 2 + 1];
 					sum_gpu[p] += (t_b >= t_a) ? (double)(t_b - t_a) * inv_freq_ms : 0.0;
 				}
+				ID3D12Resource_Unmap(st.q_rb, 0, NULL);
 				sum_cpu += cpu_ms;
 				sum_wall += wall_ms;
 			}
@@ -843,7 +809,7 @@ static int run_bench_config(struct rt_ctx *c, UINT target_tris, UINT w, UINT h,
 		       ray_lbl[k], bat_n[k + 2], bm[k + 2], bl[k + 2], bh[k + 2], brm[k], brl[k], brh[k]);
 	printf("    Total rays:        %7.3f ms               | %7.2f Mrays/s (%.2f..%.2f)\n",
 	       bat_trace, brm[3], brl[3], brh[3]);
-	printf("    [per-frame GPU timestamps: 1 phase/submit]\n");
+	printf("    [per-frame GPU hardware timestamps: 1 CL/frame]\n");
 	printf("    GPU build:         %7.3f ms (%.3f..%.3f)\n", gm[0], gl[0], gh[0]);
 	printf("    GPU update:        %7.3f ms (%.3f..%.3f)\n", gm[1], gl[1], gh[1]);
 	for (int k = 0; k < 3; k++)
