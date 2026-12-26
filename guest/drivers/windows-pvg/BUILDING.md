@@ -129,6 +129,42 @@ in an individual run, set both `KK_KOSM_ATOMIC64_LOCKS=1` and
 `KK_KOSM_R64_IMAGE=1`. The probe also requests atomic64 automatically
 when the device reports image atomics.
 
+## Check the experimental Direct3D ray tracing path
+
+Build airconv, ruxnwddm and DXMT from the same revision. The DXIL compiler
+and the Windows DLLs share a private pipeline format. After changing either
+set of patches, start with fresh source directories under the build root.
+On the Mac, run the geometry, command stream, library metadata, capability
+and shader compiler tests after step 1 above.
+
+    sh dxmt-win/tests/check-dxr.sh ROOT OUT
+
+After step 3, an Apple GPU with ray tracing support in compute and fragment
+stages can also run the one-triangle rendering and indirect argument tests.
+
+    RUN_GPU=1 sh dxmt-win/tests/check-dxr.sh ROOT OUT
+
+The rendering tests compare all 4096 pixels with a CPU reference. They cover
+inline queries through root SRVs and descriptor tables, a nested ray, a
+callable shader and local records supplying constants and buffer addresses.
+The indirect test checks the command count, overflow and root updates.
+
+For a Windows test, use the matching `ruxnd3d12.dll`, `ruxndxgi.dll` and
+`winemetal.dll` from `ROOT/build/dxmt-win/stick` together in the test
+directory. Set `RUXN_RAYTRACING=1` for that process to use DXMT's
+experimental device and command-list interfaces. The host must expose
+Kosmodrom RT v2. The Windows DDI still reports no public ray tracing tier.
+The system runtime checks the advertised tier when creating an acceleration
+structure buffer, even if a test skips its own Options5 check.
+
+The implementation supports GPU builds, refits, clones and compaction, and
+current and compacted sizes. Serialization, deserialization, visualization
+copies, local texture and sampler tables and filtered collection imports are
+unsupported. The compiler bounds query traversal and source shader loops
+at 4096 steps and limits the number of shader clones in a linked kernel.
+A declared depth of 31 can therefore work for a simple recursive ray and
+exceed the compiler limit for a pipeline with many possible callees.
+
 ## Check Direct3D 12 attachments
 
 Run `d3d12tri.exe dxmt attachments` beside the matching DXMT DLLs.
