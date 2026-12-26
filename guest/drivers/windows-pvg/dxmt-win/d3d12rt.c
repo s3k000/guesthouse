@@ -586,11 +586,12 @@ static void print_usage(void)
 	       "  --timeout MS    fence wait timeout in ms (default: 10000)\n"
 	       "  --force-dxr     skip Options5 RaytracingTier check (default on in dxmt mode)\n"
 	       "bench options:\n"
-	       "  --tris N        triangle target (default: runs 4096, 65536, 262144)\n"
-	       "  --res WxH       resolution (default: runs 512x512, 1280x720)\n"
-	       "  --frames N      timed frames per run (default: 12)\n"
+	       "  --tris N        triangle target (default suite: 4k, 65k, 131k, 262k)\n"
+	       "  --res WxH       resolution (default suite: 512x512, 1280x720, 1920x1080)\n"
+	       "  --frames N      timed frames per run (default: 6)\n"
 	       "  --warmup N      warm-up frames excluded (default: 2)\n"
-	       "  --runs N        measured runs per config (default: 3)\n");
+	       "  --runs N        measured runs per config (default: 3)\n"
+	       "  --batch-ms MS   target ms per batched CPU-fence phase (default: 200)\n");
 }
 
 int main(int argc, char **argv)

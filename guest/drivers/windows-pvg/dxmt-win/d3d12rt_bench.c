@@ -2,13 +2,21 @@
 //
 // DXR benchmark (d3d12rt bench):
 //   - Closed procedural Cornell room + tessellated torus hero mesh (scalable
-//     triangle counts) + animated dynamic sphere (refitted each frame).
+//     triangle counts, including 100k+ tris) + animated dynamic sphere.
 //   - Fixed deterministic camera steps, warm-up excluded, 3 runs with median
 //     and spread (min..max).
-//   - Independent GPU timestamp brackets for:
-//       AS build, AS update (BLAS refit + TLAS update), primary rays,
-//       shadow rays, and 1 diffuse bounce ray.
-//   - CPU record+submit time per frame and Mrays/s.
+//   - Two independent timing methods for all five phases (AS build, AS update,
+//     primary rays, shadow rays, 1 diffuse bounce):
+//       1) Per-frame GPU timestamps: one phase per command list and separate
+//          ExecuteCommandLists + Signal, preceded by a tiny baseline list so
+//          end-of-submission GPU clocks (Kosmodrom) and hardware counter heaps
+//          both yield phase deltas.
+//       2) Batched CPU-fence timing: N equal dispatches recorded in one list
+//          (calibrated until >= batch_ms, default 200 ms), timed on the CPU
+//          clock from ExecuteCommandLists to the fence event, divided by N.
+//          Gives an apples-to-apples metric across WARP, native, and vkd3d.
+//   - Reports per-phase Mrays/s (primary, shadow, bounce, total), CPU record
+//     time per frame, and per-frame wall time.
 
 #include "d3d12rt.h"
 #include "rt/rt_shaders.h"
@@ -16,25 +24,39 @@
 #define BENCH_SBT_STRIDE 64u
 #define BENCH_MAX_RUNS 15
 
+enum bench_phase { PHASE_AS_BUILD = 0, PHASE_AS_UPDATE, PHASE_PRIMARY, PHASE_SHADOW, PHASE_BOUNCE, PHASE_COUNT };
+
 struct bench_cb {
-	float cam_pos[4];
-	float cam_right[4];
-	float cam_up[4];
-	float cam_fwd[4];
-	float light_pos[4];
-	float light_col[4];
-	float dyn_offset[4];
-	UINT width;
-	UINT height;
-	UINT frame_idx;
-	UINT static_tri_count;
+	float cam_pos[4], cam_right[4], cam_up[4], cam_fwd[4];
+	float light_pos[4], light_col[4], dyn_offset[4];
+	UINT width, height, frame_idx, static_tri_count;
 };
 
 struct bench_mesh {
 	float *verts;
 	UINT *indices;
-	UINT vcount;
-	UINT icount;
+	UINT vcount, icount;
+};
+
+struct bench_state {
+	struct rt_ctx *c;
+	UINT target_tris, static_tris, total_tris;
+	UINT w, h;
+	struct bench_mesh smesh, dmesh;
+	ID3D12Resource *svb, *sib, *dvb, *dib, *inst_buf;
+	ID3D12Resource *hit_pos, *hit_nm, *accum, *cb_buf, *dummy_buf;
+	ID3D12Resource *q_rb;
+	ID3D12QueryHeap *qheap;
+	struct rt_as_buf sblas, dblas, tlas;
+	ID3D12RootSignature *rs;
+	ID3D12StateObject *so;
+	ID3D12StateObjectProperties *props;
+	ID3D12Resource *rg0, *rg1, *rg2, *ms, *hg;
+	D3D12_RAYTRACING_GEOMETRY_DESC g_stat, g_dyn;
+	D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS in_s, in_d, in_t;
+	D3D12_DISPATCH_RAYS_DESC dr_base;
+	ID3D12CommandAllocator *alloc[6];
+	ID3D12GraphicsCommandList4 *cl[6];
 };
 
 static void mesh_free(struct bench_mesh *m)
@@ -74,22 +96,19 @@ static int build_static_scene(UINT target_tris, struct bench_mesh *m)
 		mesh_free(m);
 		return 1;
 	}
-	/* 6 room walls (12 triangles): left(red), right(green), back, floor, ceiling, front */
 	const float x0 = -2.0f, x1 = 2.0f, y0 = -1.5f, y1 = 1.5f, z0 = -2.5f, z1 = 2.5f;
-	const float l0[3]={x0,y0,z0}, l1[3]={x0,y1,z0}, l2[3]={x0,y1,z1}, l3[3]={x0,y0,z1};
-	const float r0[3]={x1,y0,z1}, r1[3]={x1,y1,z1}, r2[3]={x1,y1,z0}, r3[3]={x1,y0,z0};
-	const float b0[3]={x0,y0,z1}, b1[3]={x0,y1,z1}, b2[3]={x1,y1,z1}, b3[3]={x1,y0,z1};
-	const float d0[3]={x0,y0,z0}, d1[3]={x0,y0,z1}, d2[3]={x1,y0,z1}, d3[3]={x1,y0,z0};
-	const float u0[3]={x0,y1,z1}, u1[3]={x0,y1,z0}, u2[3]={x1,y1,z0}, u3[3]={x1,y1,z1};
-	const float f0[3]={x1,y0,z0}, f1[3]={x1,y1,z0}, f2[3]={x0,y1,z0}, f3[3]={x0,y0,z0};
-	push_quad(m->verts, &m->vcount, m->indices, &m->icount, l0, l1, l2, l3);
-	push_quad(m->verts, &m->vcount, m->indices, &m->icount, r0, r1, r2, r3);
-	push_quad(m->verts, &m->vcount, m->indices, &m->icount, b0, b1, b2, b3);
-	push_quad(m->verts, &m->vcount, m->indices, &m->icount, d0, d1, d2, d3);
-	push_quad(m->verts, &m->vcount, m->indices, &m->icount, u0, u1, u2, u3);
-	push_quad(m->verts, &m->vcount, m->indices, &m->icount, f0, f1, f2, f3);
+	const float quads[6][4][3] = {
+		{ {x0,y0,z0}, {x0,y1,z0}, {x0,y1,z1}, {x0,y0,z1} }, /* left */
+		{ {x1,y0,z1}, {x1,y1,z1}, {x1,y1,z0}, {x1,y0,z0} }, /* right */
+		{ {x0,y0,z1}, {x0,y1,z1}, {x1,y1,z1}, {x1,y0,z1} }, /* back */
+		{ {x0,y0,z0}, {x0,y0,z1}, {x1,y0,z1}, {x1,y0,z0} }, /* floor */
+		{ {x0,y1,z1}, {x0,y1,z0}, {x1,y1,z0}, {x1,y1,z1} }, /* ceiling */
+		{ {x1,y0,z0}, {x1,y1,z0}, {x0,y1,z0}, {x0,y0,z0} }, /* front */
+	};
+	for (int q = 0; q < 6; q++)
+		push_quad(m->verts, &m->vcount, m->indices, &m->icount,
+			  quads[q][0], quads[q][1], quads[q][2], quads[q][3]);
 
-	/* Hero torus centered at (-0.35, -0.30, 0.55), R=0.72, r=0.26, tilted for visual depth */
 	UINT base = m->vcount;
 	const float R = 0.72f, r = 0.26f, pi2 = 6.2831853f;
 	for (UINT i = 0; i < seg_u; i++) {
@@ -101,7 +120,6 @@ static int build_static_scene(UINT target_tris, struct bench_mesh *m)
 			float px = (R + r * cb) * ca;
 			float py = r * sb;
 			float pz = (R + r * cb) * sa;
-			/* Tilt 35 deg around X */
 			float ty = py * 0.819f - pz * 0.574f;
 			float tz = py * 0.574f + pz * 0.819f;
 			float *vp = m->verts + (size_t)(m->vcount++) * 3;
@@ -163,7 +181,6 @@ static int build_dyn_sphere(struct bench_mesh *m, float cx, float cy, float cz, 
 
 static void fill_bench_cb(struct bench_cb *cb, UINT w, UINT h, UINT frame, UINT static_tris, float dyn_y)
 {
-	/* Fixed smooth camera arc inside the closed room facing the torus & dynamic sphere */
 	float t = (float)frame * 0.25f;
 	float cam_x = 0.45f * sinf(t);
 	float cam_y = 0.15f + 0.12f * cosf(t * 0.7f);
@@ -171,11 +188,9 @@ static void fill_bench_cb(struct bench_cb *cb, UINT w, UINT h, UINT frame, UINT 
 	float tx = 0.0f - cam_x, ty = -0.10f - cam_y, tz = 0.65f - cam_z;
 	float inv = 1.0f / sqrtf(tx * tx + ty * ty + tz * tz);
 	float fx = tx * inv, fy = ty * inv, fz = tz * inv;
-	/* right = normalize(cross(up=(0,1,0), fwd)) */
 	float rx = fz, ry = 0.0f, rz = -fx;
 	float rinv = 1.0f / sqrtf(rx * rx + rz * rz);
 	rx *= rinv; rz *= rinv;
-	/* up = cross(fwd, right) */
 	float ux = fy * rz - fz * ry;
 	float uy = fz * rx - fx * rz;
 	float uz = fx * ry - fy * rx;
@@ -277,157 +292,146 @@ out:
 	return rc;
 }
 
-static int run_bench_config(struct rt_ctx *c, UINT target_tris, UINT w, UINT h,
-			    UINT warmup, UINT frames, UINT runs, FILE *txt_f, FILE *csv_f)
+static void bench_free_state(struct bench_state *st)
 {
-	struct bench_mesh smesh = { 0 }, dmesh = { 0 };
-	ID3D12Resource *svb = NULL, *sib = NULL, *dvb = NULL, *dib = NULL, *inst_buf = NULL;
-	ID3D12Resource *hit_pos = NULL, *hit_nm = NULL, *accum = NULL, *cb_buf = NULL;
-	ID3D12Resource *q_rb = NULL;
-	ID3D12QueryHeap *qheap = NULL;
-	struct rt_as_buf sblas = { 0 }, dblas = { 0 }, tlas = { 0 };
-	ID3D12RootSignature *rs = NULL;
-	ID3D12StateObject *so = NULL;
-	ID3D12StateObjectProperties *props = NULL;
-	ID3D12Resource *rg0 = NULL, *rg1 = NULL, *rg2 = NULL, *ms = NULL, *hg = NULL;
-	ID3D12CommandAllocator *alloc = NULL;
-	ID3D12GraphicsCommandList4 *cl = NULL;
-	double r_build[BENCH_MAX_RUNS], r_upd[BENCH_MAX_RUNS], r_pri[BENCH_MAX_RUNS];
-	double r_shd[BENCH_MAX_RUNS], r_bnc[BENCH_MAX_RUNS], r_cpu[BENCH_MAX_RUNS], r_wall[BENCH_MAX_RUNS], r_mrps[BENCH_MAX_RUNS];
-	double inv_freq_ms = c->env.ts_freq ? (1000.0 / (double)c->env.ts_freq) : 0.0;
-	int rc = 1;
+	for (int i = 0; i < 6; i++) {
+		RT_RELEASE(st->cl[i]);
+		RT_RELEASE(st->alloc[i]);
+	}
+	RT_RELEASE(st->hg); RT_RELEASE(st->ms);
+	RT_RELEASE(st->rg2); RT_RELEASE(st->rg1); RT_RELEASE(st->rg0);
+	RT_RELEASE(st->props); RT_RELEASE(st->so); RT_RELEASE(st->rs);
+	RT_RELEASE(st->q_rb); RT_RELEASE(st->qheap);
+	RT_RELEASE(st->dummy_buf); RT_RELEASE(st->cb_buf);
+	RT_RELEASE(st->accum); RT_RELEASE(st->hit_nm); RT_RELEASE(st->hit_pos);
+	RT_RELEASE(st->inst_buf); RT_RELEASE(st->dib); RT_RELEASE(st->dvb);
+	RT_RELEASE(st->sib); RT_RELEASE(st->svb);
+	rt_free_as(&st->tlas); rt_free_as(&st->dblas); rt_free_as(&st->sblas);
+	mesh_free(&st->dmesh); mesh_free(&st->smesh);
+}
 
-	if (runs > BENCH_MAX_RUNS) runs = BENCH_MAX_RUNS;
-	if (build_static_scene(target_tris, &smesh) || build_dyn_sphere(&dmesh, 0.78f, -0.35f, 0.35f, 0.40f))
-		goto out;
-	UINT total_tris = smesh.icount / 3 + dmesh.icount / 3;
-	UINT static_tris = smesh.icount / 3;
+static void set_tri_geom(D3D12_RAYTRACING_GEOMETRY_DESC *g, ID3D12Resource *vb, UINT vc,
+			 ID3D12Resource *ib, UINT ic)
+{
+	g->Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+	g->Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+	g->Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
+	g->Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
+	g->Triangles.IndexCount = ic;
+	g->Triangles.VertexCount = vc;
+	g->Triangles.IndexBuffer = ID3D12Resource_GetGPUVirtualAddress(ib);
+	g->Triangles.VertexBuffer.StartAddress = ID3D12Resource_GetGPUVirtualAddress(vb);
+	g->Triangles.VertexBuffer.StrideInBytes = 12;
+}
 
-	/* Place static scene geometry in DEFAULT heap so GPU traversal & shading do not hit upload memory. */
-	if (upload_to_default(c, smesh.verts, (UINT64)smesh.vcount * 12, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, &svb) ||
-	    upload_to_default(c, smesh.indices, (UINT64)smesh.icount * 4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, &sib) ||
-	    rt_upload(c, dmesh.verts, (UINT64)dmesh.vcount * 12, &dvb) ||
-	    upload_to_default(c, dmesh.indices, (UINT64)dmesh.icount * 4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, &dib))
-		goto out;
+static int alloc_as_for_inputs(struct rt_ctx *c,
+			       const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS *in,
+			       struct rt_as_buf *as)
+{
+	D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO pi = { 0 };
+	ID3D12Device5_GetRaytracingAccelerationStructurePrebuildInfo(c->dev5, in, &pi);
+	UINT64 scr = pi.ScratchDataSizeInBytes > pi.UpdateScratchDataSizeInBytes
+		     ? pi.ScratchDataSizeInBytes : pi.UpdateScratchDataSizeInBytes;
+	as->size = RT_ALIGN(pi.ResultDataMaxSizeInBytes, 256);
+	as->scratch_size = RT_ALIGN(scr, 256);
+	return rt_buf(c, &rt_default_heap, as->size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+		      D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, &as->buf) ||
+	       rt_buf(c, &rt_default_heap, as->scratch_size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+		      D3D12_RESOURCE_STATE_COMMON, &as->scratch);
+}
 
-	/* Geometry descs */
-	D3D12_RAYTRACING_GEOMETRY_DESC g_stat, g_dyn;
-	memset(&g_stat, 0, sizeof(g_stat));
-	g_stat.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
-	g_stat.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
-	g_stat.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
-	g_stat.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
-	g_stat.Triangles.IndexCount = smesh.icount;
-	g_stat.Triangles.VertexCount = smesh.vcount;
-	g_stat.Triangles.IndexBuffer = ID3D12Resource_GetGPUVirtualAddress(sib);
-	g_stat.Triangles.VertexBuffer.StartAddress = ID3D12Resource_GetGPUVirtualAddress(svb);
-	g_stat.Triangles.VertexBuffer.StrideInBytes = 12;
+static int bench_init_state(struct rt_ctx *c, UINT target_tris, UINT w, UINT h, struct bench_state *st)
+{
+	memset(st, 0, sizeof(*st));
+	st->c = c;
+	st->target_tris = target_tris;
+	st->w = w;
+	st->h = h;
 
-	memset(&g_dyn, 0, sizeof(g_dyn));
-	g_dyn.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
-	g_dyn.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
-	g_dyn.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
-	g_dyn.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
-	g_dyn.Triangles.IndexCount = dmesh.icount;
-	g_dyn.Triangles.VertexCount = dmesh.vcount;
-	g_dyn.Triangles.IndexBuffer = ID3D12Resource_GetGPUVirtualAddress(dib);
-	g_dyn.Triangles.VertexBuffer.StartAddress = ID3D12Resource_GetGPUVirtualAddress(dvb);
-	g_dyn.Triangles.VertexBuffer.StrideInBytes = 12;
+	if (build_static_scene(target_tris, &st->smesh) ||
+	    build_dyn_sphere(&st->dmesh, 0.78f, -0.35f, 0.35f, 0.40f))
+		return 1;
+	st->static_tris = st->smesh.icount / 3;
+	st->total_tris = st->static_tris + st->dmesh.icount / 3;
 
-	/* Prebuild sizes for static BLAS, dynamic BLAS, 2-instance TLAS */
-	D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS in_s = { 0 }, in_d = { 0 }, in_t = { 0 };
-	D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO pi_s = { 0 }, pi_d = { 0 }, pi_t = { 0 };
+	if (upload_to_default(c, st->smesh.verts, (UINT64)st->smesh.vcount * 12,
+			      D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, &st->svb) ||
+	    upload_to_default(c, st->smesh.indices, (UINT64)st->smesh.icount * 4,
+			      D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, &st->sib) ||
+	    rt_upload(c, st->dmesh.verts, (UINT64)st->dmesh.vcount * 12, &st->dvb) ||
+	    upload_to_default(c, st->dmesh.indices, (UINT64)st->dmesh.icount * 4,
+			      D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, &st->dib))
+		return 1;
 
-	in_s.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-	in_s.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
-	in_s.NumDescs = 1; in_s.pGeometryDescs = &g_stat;
-	ID3D12Device5_GetRaytracingAccelerationStructurePrebuildInfo(c->dev5, &in_s, &pi_s);
+	set_tri_geom(&st->g_stat, st->svb, st->smesh.vcount, st->sib, st->smesh.icount);
+	set_tri_geom(&st->g_dyn, st->dvb, st->dmesh.vcount, st->dib, st->dmesh.icount);
 
-	in_d.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-	in_d.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE |
-		     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
-	in_d.NumDescs = 1; in_d.pGeometryDescs = &g_dyn;
-	ID3D12Device5_GetRaytracingAccelerationStructurePrebuildInfo(c->dev5, &in_d, &pi_d);
+	st->in_s.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+	st->in_s.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+	st->in_s.NumDescs = 1; st->in_s.pGeometryDescs = &st->g_stat;
 
-	in_t.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-	in_t.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE |
-		     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
-	in_t.NumDescs = 2;
-	ID3D12Device5_GetRaytracingAccelerationStructurePrebuildInfo(c->dev5, &in_t, &pi_t);
+	st->in_d.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+	st->in_d.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE |
+			 D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+	st->in_d.NumDescs = 1; st->in_d.pGeometryDescs = &st->g_dyn;
 
-	sblas.size = RT_ALIGN(pi_s.ResultDataMaxSizeInBytes, 256);
-	sblas.scratch_size = RT_ALIGN(pi_s.ScratchDataSizeInBytes, 256);
-	dblas.size = RT_ALIGN(pi_d.ResultDataMaxSizeInBytes, 256);
-	dblas.scratch_size = RT_ALIGN(pi_d.ScratchDataSizeInBytes > pi_d.UpdateScratchDataSizeInBytes
-				      ? pi_d.ScratchDataSizeInBytes : pi_d.UpdateScratchDataSizeInBytes, 256);
-	tlas.size = RT_ALIGN(pi_t.ResultDataMaxSizeInBytes, 256);
-	tlas.scratch_size = RT_ALIGN(pi_t.ScratchDataSizeInBytes > pi_t.UpdateScratchDataSizeInBytes
-				     ? pi_t.ScratchDataSizeInBytes : pi_t.UpdateScratchDataSizeInBytes, 256);
+	st->in_t.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+	st->in_t.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE |
+			 D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+	st->in_t.NumDescs = 2;
 
-	if (rt_buf(c, &rt_default_heap, sblas.size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-		   D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, &sblas.buf) ||
-	    rt_buf(c, &rt_default_heap, sblas.scratch_size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-		   D3D12_RESOURCE_STATE_COMMON, &sblas.scratch) ||
-	    rt_buf(c, &rt_default_heap, dblas.size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-		   D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, &dblas.buf) ||
-	    rt_buf(c, &rt_default_heap, dblas.scratch_size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-		   D3D12_RESOURCE_STATE_COMMON, &dblas.scratch) ||
-	    rt_buf(c, &rt_default_heap, tlas.size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-		   D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, &tlas.buf) ||
-	    rt_buf(c, &rt_default_heap, tlas.scratch_size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-		   D3D12_RESOURCE_STATE_COMMON, &tlas.scratch))
-		goto out;
+	if (alloc_as_for_inputs(c, &st->in_s, &st->sblas) ||
+	    alloc_as_for_inputs(c, &st->in_d, &st->dblas) ||
+	    alloc_as_for_inputs(c, &st->in_t, &st->tlas))
+		return 1;
 
 	D3D12_RAYTRACING_INSTANCE_DESC insts[2];
 	memset(insts, 0, sizeof(insts));
-	rt_set_identity_3x4(insts[0].Transform);
-	insts[0].InstanceID = 0; insts[0].InstanceMask = 0xFF;
-	insts[0].AccelerationStructure = ID3D12Resource_GetGPUVirtualAddress(sblas.buf);
-	rt_set_identity_3x4(insts[1].Transform);
-	insts[1].InstanceID = 1; insts[1].InstanceMask = 0xFF;
-	insts[1].AccelerationStructure = ID3D12Resource_GetGPUVirtualAddress(dblas.buf);
-	if (rt_upload(c, insts, sizeof(insts), &inst_buf))
-		goto out;
-	in_t.InstanceDescs = ID3D12Resource_GetGPUVirtualAddress(inst_buf);
+	for (UINT i = 0; i < 2; i++) {
+		rt_set_identity_3x4(insts[i].Transform);
+		insts[i].InstanceID = i;
+		insts[i].InstanceMask = 0xFF;
+		insts[i].AccelerationStructure = ID3D12Resource_GetGPUVirtualAddress(
+			i == 0 ? st->sblas.buf : st->dblas.buf);
+	}
+	if (rt_upload(c, insts, sizeof(insts), &st->inst_buf))
+		return 1;
+	st->in_t.InstanceDescs = ID3D12Resource_GetGPUVirtualAddress(st->inst_buf);
 
-	/* G-buffer & accum buffers (float4 per pixel) */
 	UINT64 gbuf_bytes = (UINT64)w * h * 16;
 	if (rt_buf(c, &rt_default_heap, gbuf_bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-		   D3D12_RESOURCE_STATE_UNORDERED_ACCESS, &hit_pos) ||
+		   D3D12_RESOURCE_STATE_UNORDERED_ACCESS, &st->hit_pos) ||
 	    rt_buf(c, &rt_default_heap, gbuf_bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-		   D3D12_RESOURCE_STATE_UNORDERED_ACCESS, &hit_nm) ||
+		   D3D12_RESOURCE_STATE_UNORDERED_ACCESS, &st->hit_nm) ||
 	    rt_buf(c, &rt_default_heap, gbuf_bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-		   D3D12_RESOURCE_STATE_UNORDERED_ACCESS, &accum) ||
+		   D3D12_RESOURCE_STATE_UNORDERED_ACCESS, &st->accum) ||
 	    rt_buf(c, &rt_upload_heap, 256, D3D12_RESOURCE_FLAG_NONE,
-		   D3D12_RESOURCE_STATE_GENERIC_READ, &cb_buf))
-		goto out;
+		   D3D12_RESOURCE_STATE_GENERIC_READ, &st->cb_buf) ||
+	    rt_buf(c, &rt_default_heap, 256, D3D12_RESOURCE_FLAG_NONE,
+		   D3D12_RESOURCE_STATE_COPY_DEST, &st->dummy_buf))
+		return 1;
 
-	/* Timestamp query heap (8 slots per frame) */
 	D3D12_QUERY_HEAP_DESC qhd = { D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 8, 0 };
-	if (FAILED(ID3D12Device_CreateQueryHeap(c->dev, &qhd, &IID_ID3D12QueryHeap, (void **)&qheap)) ||
+	if (FAILED(ID3D12Device_CreateQueryHeap(c->dev, &qhd, &IID_ID3D12QueryHeap, (void **)&st->qheap)) ||
 	    rt_buf(c, &rt_readback_heap, 8 * sizeof(UINT64), D3D12_RESOURCE_FLAG_NONE,
-		   D3D12_RESOURCE_STATE_COPY_DEST, &q_rb))
-		goto out;
+		   D3D12_RESOURCE_STATE_COPY_DEST, &st->q_rb))
+		return 1;
 
-	/* RTPSO & SBTs */
-	if (make_bench_rs(c, &rs))
-		goto out;
-	D3D12_EXPORT_DESC exps[8] = {
-		{ L"BenchPrimaryRG", NULL, D3D12_EXPORT_FLAG_NONE },
-		{ L"BenchShadowRG", NULL, D3D12_EXPORT_FLAG_NONE },
-		{ L"BenchBounceRG", NULL, D3D12_EXPORT_FLAG_NONE },
-		{ L"BenchPrimaryMiss", NULL, D3D12_EXPORT_FLAG_NONE },
-		{ L"BenchShadowMiss", NULL, D3D12_EXPORT_FLAG_NONE },
-		{ L"BenchBounceMiss", NULL, D3D12_EXPORT_FLAG_NONE },
-		{ L"BenchPrimaryCH", NULL, D3D12_EXPORT_FLAG_NONE },
-		{ L"BenchBounceCH", NULL, D3D12_EXPORT_FLAG_NONE },
+	if (make_bench_rs(c, &st->rs))
+		return 1;
+	static const WCHAR *const exp_names[8] = {
+		L"BenchPrimaryRG", L"BenchShadowRG", L"BenchBounceRG",
+		L"BenchPrimaryMiss", L"BenchShadowMiss", L"BenchBounceMiss",
+		L"BenchPrimaryCH", L"BenchBounceCH",
 	};
+	D3D12_EXPORT_DESC exps[8] = { { 0 } };
+	for (int i = 0; i < 8; i++) exps[i].Name = exp_names[i];
 	D3D12_DXIL_LIBRARY_DESC lib = { { rt_lib_bench, sizeof(rt_lib_bench) }, 8, exps };
 	D3D12_HIT_GROUP_DESC hg0 = { L"HitBenchPrimary", D3D12_HIT_GROUP_TYPE_TRIANGLES, NULL, L"BenchPrimaryCH", NULL };
 	D3D12_HIT_GROUP_DESC hg1 = { L"HitBenchBounce", D3D12_HIT_GROUP_TYPE_TRIANGLES, NULL, L"BenchBounceCH", NULL };
 	D3D12_RAYTRACING_SHADER_CONFIG sc = { 32, 8 };
 	D3D12_RAYTRACING_PIPELINE_CONFIG pc = { 1 };
-	D3D12_GLOBAL_ROOT_SIGNATURE grs = { rs };
+	D3D12_GLOBAL_ROOT_SIGNATURE grs = { st->rs };
 	D3D12_STATE_SUBOBJECT subs[6] = {
 		{ D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &lib },
 		{ D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP, &hg0 },
@@ -437,195 +441,246 @@ static int run_bench_config(struct rt_ctx *c, UINT target_tris, UINT w, UINT h,
 		{ D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, &grs },
 	};
 	D3D12_STATE_OBJECT_DESC desc = { D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, 6, subs };
-	if (FAILED(ID3D12Device5_CreateStateObject(c->dev5, &desc, &IID_ID3D12StateObject, (void **)&so)) ||
-	    FAILED(ID3D12StateObject_QueryInterface(so, &IID_ID3D12StateObjectProperties, (void **)&props))) {
+	if (FAILED(ID3D12Device5_CreateStateObject(c->dev5, &desc, &IID_ID3D12StateObject, (void **)&st->so)) ||
+	    FAILED(ID3D12StateObject_QueryInterface(st->so, &IID_ID3D12StateObjectProperties, (void **)&st->props))) {
 		printf("  FAIL: CreateStateObject(bench) failed\n");
-		goto out;
+		return 1;
 	}
-	const WCHAR *rg0_n[1] = { L"BenchPrimaryRG" };
-	const WCHAR *rg1_n[1] = { L"BenchShadowRG" };
-	const WCHAR *rg2_n[1] = { L"BenchBounceRG" };
-	const WCHAR *ms_n[3] = { L"BenchPrimaryMiss", L"BenchShadowMiss", L"BenchBounceMiss" };
 	const WCHAR *hg_n[2] = { L"HitBenchPrimary", L"HitBenchBounce" };
-	if (fill_bench_sbt(c, props, rg0_n, 1, &rg0) ||
-	    fill_bench_sbt(c, props, rg1_n, 1, &rg1) ||
-	    fill_bench_sbt(c, props, rg2_n, 1, &rg2) ||
-	    fill_bench_sbt(c, props, ms_n, 3, &ms) ||
-	    fill_bench_sbt(c, props, hg_n, 2, &hg))
-		goto out;
+	if (fill_bench_sbt(c, st->props, &exp_names[0], 1, &st->rg0) ||
+	    fill_bench_sbt(c, st->props, &exp_names[1], 1, &st->rg1) ||
+	    fill_bench_sbt(c, st->props, &exp_names[2], 1, &st->rg2) ||
+	    fill_bench_sbt(c, st->props, &exp_names[3], 3, &st->ms) ||
+	    fill_bench_sbt(c, st->props, hg_n, 2, &st->hg))
+		return 1;
 
-	if (FAILED(ID3D12Device_CreateCommandAllocator(c->dev, D3D12_COMMAND_LIST_TYPE_DIRECT,
-						       &IID_ID3D12CommandAllocator, (void **)&alloc)) ||
-	    FAILED(ID3D12Device_CreateCommandList(c->dev, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc, NULL,
-						  &IID_ID3D12GraphicsCommandList4, (void **)&cl)))
-		goto out;
-	ID3D12GraphicsCommandList4_Close(cl);
-
-	D3D12_DISPATCH_RAYS_DESC dr_base;
-	memset(&dr_base, 0, sizeof(dr_base));
-	dr_base.RayGenerationShaderRecord.SizeInBytes = BENCH_SBT_STRIDE;
-	dr_base.MissShaderTable.StartAddress = ID3D12Resource_GetGPUVirtualAddress(ms);
-	dr_base.MissShaderTable.SizeInBytes = 3 * BENCH_SBT_STRIDE;
-	dr_base.MissShaderTable.StrideInBytes = BENCH_SBT_STRIDE;
-	dr_base.HitGroupTable.StartAddress = ID3D12Resource_GetGPUVirtualAddress(hg);
-	dr_base.HitGroupTable.SizeInBytes = 2 * BENCH_SBT_STRIDE;
-	dr_base.HitGroupTable.StrideInBytes = BENCH_SBT_STRIDE;
-	dr_base.Width = w; dr_base.Height = h; dr_base.Depth = 1;
-
-	/* Measure `runs` independent runs (each: 1 timed full build + warmup + timed frames). */
-	for (UINT run = 0; run < runs; run++) {
-		/* Full AS build (static BLAS + dynamic BLAS + TLAS) */
-		ID3D12CommandAllocator_Reset(alloc);
-		ID3D12GraphicsCommandList4_Reset(cl, alloc, NULL);
-		ID3D12GraphicsCommandList4_EndQuery(cl, qheap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
-
-		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC bd_s = { 0 }, bd_d = { 0 }, bd_t = { 0 };
-		bd_s.DestAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(sblas.buf);
-		bd_s.Inputs = in_s;
-		bd_s.ScratchAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(sblas.scratch);
-		ID3D12GraphicsCommandList4_BuildRaytracingAccelerationStructure(cl, &bd_s, 0, NULL);
-
-		bd_d.DestAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(dblas.buf);
-		bd_d.Inputs = in_d;
-		bd_d.ScratchAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(dblas.scratch);
-		ID3D12GraphicsCommandList4_BuildRaytracingAccelerationStructure(cl, &bd_d, 0, NULL);
-		rt_uav_barrier(cl, sblas.buf);
-		rt_uav_barrier(cl, dblas.buf);
-
-		bd_t.DestAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(tlas.buf);
-		bd_t.Inputs = in_t;
-		bd_t.ScratchAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(tlas.scratch);
-		ID3D12GraphicsCommandList4_BuildRaytracingAccelerationStructure(cl, &bd_t, 0, NULL);
-		rt_uav_barrier(cl, tlas.buf);
-
-		ID3D12GraphicsCommandList4_EndQuery(cl, qheap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
-		ID3D12GraphicsCommandList4_ResolveQueryData(cl, qheap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, q_rb, 0);
-		if (rt_run_list(c, cl, "bench_as_build"))
-			goto out;
-
-		UINT64 *ts = NULL;
-		ID3D12Resource_Map(q_rb, 0, NULL, (void **)&ts);
-		r_build[run] = (ts[1] >= ts[0]) ? (double)(ts[1] - ts[0]) * inv_freq_ms : 0.0;
-		ID3D12Resource_Unmap(q_rb, 0, NULL);
-
-		double sum_upd = 0, sum_pri = 0, sum_shd = 0, sum_bnc = 0, sum_cpu = 0, sum_wall = 0;
-		for (UINT fr = 0; fr < warmup + frames; fr++) {
-			float dyn_y = -0.35f + 0.18f * sinf((float)fr * 0.45f);
-			/* Update dynamic sphere vertex Y on upload buffer for real refit */
-			float *dv_map = NULL;
-			ID3D12Resource_Map(dvb, 0, NULL, (void **)&dv_map);
-			for (UINT vi = 0; vi < dmesh.vcount; vi++) {
-				dv_map[vi * 3 + 0] = dmesh.verts[vi * 3 + 0];
-				dv_map[vi * 3 + 1] = dmesh.verts[vi * 3 + 1] + (dyn_y + 0.35f);
-				dv_map[vi * 3 + 2] = dmesh.verts[vi * 3 + 2];
-			}
-			ID3D12Resource_Unmap(dvb, 0, NULL);
-
-			struct bench_cb cb;
-			fill_bench_cb(&cb, w, h, fr, static_tris, dyn_y);
-			void *cb_map = NULL;
-			ID3D12Resource_Map(cb_buf, 0, NULL, &cb_map);
-			memcpy(cb_map, &cb, sizeof(cb));
-			ID3D12Resource_Unmap(cb_buf, 0, NULL);
-
-			double t_cpu0 = rt_now_ms();
-			ID3D12CommandAllocator_Reset(alloc);
-			ID3D12GraphicsCommandList4_Reset(cl, alloc, NULL);
-
-			/* Stage 0: AS update (dynamic BLAS refit + TLAS update) */
-			ID3D12GraphicsCommandList4_EndQuery(cl, qheap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
-			D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC ud = { 0 }, ut = { 0 };
-			ud.DestAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(dblas.buf);
-			ud.SourceAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(dblas.buf);
-			ud.ScratchAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(dblas.scratch);
-			ud.Inputs = in_d;
-			ud.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
-			ID3D12GraphicsCommandList4_BuildRaytracingAccelerationStructure(cl, &ud, 0, NULL);
-			rt_uav_barrier(cl, dblas.buf);
-
-			ut.DestAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(tlas.buf);
-			ut.SourceAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(tlas.buf);
-			ut.ScratchAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(tlas.scratch);
-			ut.Inputs = in_t;
-			ut.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
-			ID3D12GraphicsCommandList4_BuildRaytracingAccelerationStructure(cl, &ut, 0, NULL);
-			rt_uav_barrier(cl, tlas.buf);
-			ID3D12GraphicsCommandList4_EndQuery(cl, qheap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
-
-			ID3D12GraphicsCommandList4_SetPipelineState1(cl, so);
-			ID3D12GraphicsCommandList4_SetComputeRootSignature(cl, rs);
-			ID3D12GraphicsCommandList4_SetComputeRootShaderResourceView(cl, 0, ID3D12Resource_GetGPUVirtualAddress(tlas.buf));
-			ID3D12GraphicsCommandList4_SetComputeRootShaderResourceView(cl, 1, ID3D12Resource_GetGPUVirtualAddress(svb));
-			ID3D12GraphicsCommandList4_SetComputeRootShaderResourceView(cl, 2, ID3D12Resource_GetGPUVirtualAddress(sib));
-			ID3D12GraphicsCommandList4_SetComputeRootUnorderedAccessView(cl, 3, ID3D12Resource_GetGPUVirtualAddress(hit_pos));
-			ID3D12GraphicsCommandList4_SetComputeRootUnorderedAccessView(cl, 4, ID3D12Resource_GetGPUVirtualAddress(hit_nm));
-			ID3D12GraphicsCommandList4_SetComputeRootUnorderedAccessView(cl, 5, ID3D12Resource_GetGPUVirtualAddress(accum));
-			ID3D12GraphicsCommandList4_SetComputeRootConstantBufferView(cl, 6, ID3D12Resource_GetGPUVirtualAddress(cb_buf));
-
-			/* Stage 1: Primary rays */
-			D3D12_DISPATCH_RAYS_DESC dr = dr_base;
-			dr.RayGenerationShaderRecord.StartAddress = ID3D12Resource_GetGPUVirtualAddress(rg0);
-			ID3D12GraphicsCommandList4_EndQuery(cl, qheap, D3D12_QUERY_TYPE_TIMESTAMP, 2);
-			ID3D12GraphicsCommandList4_DispatchRays(cl, &dr);
-			rt_uav_barrier(cl, hit_pos);
-			rt_uav_barrier(cl, hit_nm);
-			rt_uav_barrier(cl, accum);
-			ID3D12GraphicsCommandList4_EndQuery(cl, qheap, D3D12_QUERY_TYPE_TIMESTAMP, 3);
-
-			/* Stage 2: Shadow rays */
-			dr.RayGenerationShaderRecord.StartAddress = ID3D12Resource_GetGPUVirtualAddress(rg1);
-			ID3D12GraphicsCommandList4_EndQuery(cl, qheap, D3D12_QUERY_TYPE_TIMESTAMP, 4);
-			ID3D12GraphicsCommandList4_DispatchRays(cl, &dr);
-			rt_uav_barrier(cl, accum);
-			ID3D12GraphicsCommandList4_EndQuery(cl, qheap, D3D12_QUERY_TYPE_TIMESTAMP, 5);
-
-			/* Stage 3: One diffuse bounce ray */
-			dr.RayGenerationShaderRecord.StartAddress = ID3D12Resource_GetGPUVirtualAddress(rg2);
-			ID3D12GraphicsCommandList4_EndQuery(cl, qheap, D3D12_QUERY_TYPE_TIMESTAMP, 6);
-			ID3D12GraphicsCommandList4_DispatchRays(cl, &dr);
-			rt_uav_barrier(cl, accum);
-			ID3D12GraphicsCommandList4_EndQuery(cl, qheap, D3D12_QUERY_TYPE_TIMESTAMP, 7);
-
-			ID3D12GraphicsCommandList4_ResolveQueryData(cl, qheap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 8, q_rb, 0);
-			ID3D12GraphicsCommandList4_Close(cl);
-			ID3D12CommandList *lists[1] = { (ID3D12CommandList *)cl };
-			ID3D12CommandQueue_ExecuteCommandLists(c->queue, 1, lists);
-			double cpu_ms = rt_now_ms() - t_cpu0;
-
-			if (FAILED(ID3D12CommandQueue_Signal(c->queue, c->fence, ++c->fence_value)) ||
-			    rt_wait(c, c->fence_value, "bench_frame"))
-				goto out;
-			double wall_ms = rt_now_ms() - t_cpu0;
-
-			if (fr >= warmup) {
-				ID3D12Resource_Map(q_rb, 0, NULL, (void **)&ts);
-				sum_upd += (ts[1] >= ts[0]) ? (double)(ts[1] - ts[0]) * inv_freq_ms : 0.0;
-				sum_pri += (ts[3] >= ts[2]) ? (double)(ts[3] - ts[2]) * inv_freq_ms : 0.0;
-				sum_shd += (ts[5] >= ts[4]) ? (double)(ts[5] - ts[4]) * inv_freq_ms : 0.0;
-				sum_bnc += (ts[7] >= ts[6]) ? (double)(ts[7] - ts[6]) * inv_freq_ms : 0.0;
-				sum_cpu += cpu_ms;
-				sum_wall += wall_ms;
-				ID3D12Resource_Unmap(q_rb, 0, NULL);
-			}
-		}
-
-		r_upd[run] = sum_upd / (double)frames;
-		r_pri[run] = sum_pri / (double)frames;
-		r_shd[run] = sum_shd / (double)frames;
-		r_bnc[run] = sum_bnc / (double)frames;
-		r_cpu[run] = sum_cpu / (double)frames;
-		r_wall[run] = sum_wall / (double)frames;
-		double trace_ms = r_pri[run] + r_shd[run] + r_bnc[run];
-		r_mrps[run] = trace_ms > 0.0 ? ((3.0 * (double)w * (double)h) / (trace_ms * 1000.0)) : 0.0;
+	for (int i = 0; i < 6; i++) {
+		if (rt_alloc_list(c, &st->alloc[i], &st->cl[i]))
+			return 1;
+		ID3D12GraphicsCommandList4_Close(st->cl[i]);
 	}
 
-	/* Dump last frame as tone-mapped PPM for visual verification */
+	st->dr_base.RayGenerationShaderRecord.SizeInBytes = BENCH_SBT_STRIDE;
+	st->dr_base.MissShaderTable.StartAddress = ID3D12Resource_GetGPUVirtualAddress(st->ms);
+	st->dr_base.MissShaderTable.SizeInBytes = 3 * BENCH_SBT_STRIDE;
+	st->dr_base.MissShaderTable.StrideInBytes = BENCH_SBT_STRIDE;
+	st->dr_base.HitGroupTable.StartAddress = ID3D12Resource_GetGPUVirtualAddress(st->hg);
+	st->dr_base.HitGroupTable.SizeInBytes = 2 * BENCH_SBT_STRIDE;
+	st->dr_base.HitGroupTable.StrideInBytes = BENCH_SBT_STRIDE;
+	st->dr_base.Width = w;
+	st->dr_base.Height = h;
+	st->dr_base.Depth = 1;
+	return 0;
+}
+
+static void update_frame_inputs(struct bench_state *st, UINT fr)
+{
+	float dyn_y = -0.35f + 0.18f * sinf((float)fr * 0.45f);
+	float *dv_map = NULL;
+	ID3D12Resource_Map(st->dvb, 0, NULL, (void **)&dv_map);
+	for (UINT vi = 0; vi < st->dmesh.vcount; vi++) {
+		dv_map[vi * 3 + 0] = st->dmesh.verts[vi * 3 + 0];
+		dv_map[vi * 3 + 1] = st->dmesh.verts[vi * 3 + 1] + (dyn_y + 0.35f);
+		dv_map[vi * 3 + 2] = st->dmesh.verts[vi * 3 + 2];
+	}
+	ID3D12Resource_Unmap(st->dvb, 0, NULL);
+
+	struct bench_cb cb;
+	fill_bench_cb(&cb, st->w, st->h, fr, st->static_tris, dyn_y);
+	void *cb_map = NULL;
+	ID3D12Resource_Map(st->cb_buf, 0, NULL, &cb_map);
+	memcpy(cb_map, &cb, sizeof(cb));
+	ID3D12Resource_Unmap(st->cb_buf, 0, NULL);
+}
+
+static void rec_as_build(struct bench_state *st, ID3D12GraphicsCommandList4 *cl)
+{
+	D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC bd_s = { 0 }, bd_d = { 0 }, bd_t = { 0 };
+	bd_s.DestAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(st->sblas.buf);
+	bd_s.Inputs = st->in_s;
+	bd_s.ScratchAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(st->sblas.scratch);
+	ID3D12GraphicsCommandList4_BuildRaytracingAccelerationStructure(cl, &bd_s, 0, NULL);
+
+	bd_d.DestAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(st->dblas.buf);
+	bd_d.Inputs = st->in_d;
+	bd_d.ScratchAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(st->dblas.scratch);
+	ID3D12GraphicsCommandList4_BuildRaytracingAccelerationStructure(cl, &bd_d, 0, NULL);
+	rt_uav_barrier(cl, st->sblas.buf);
+	rt_uav_barrier(cl, st->dblas.buf);
+
+	bd_t.DestAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(st->tlas.buf);
+	bd_t.Inputs = st->in_t;
+	bd_t.ScratchAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(st->tlas.scratch);
+	ID3D12GraphicsCommandList4_BuildRaytracingAccelerationStructure(cl, &bd_t, 0, NULL);
+	rt_uav_barrier(cl, st->tlas.buf);
+}
+
+static void rec_as_update(struct bench_state *st, ID3D12GraphicsCommandList4 *cl)
+{
+	D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC ud = { 0 }, ut = { 0 };
+	ud.DestAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(st->dblas.buf);
+	ud.SourceAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(st->dblas.buf);
+	ud.ScratchAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(st->dblas.scratch);
+	ud.Inputs = st->in_d;
+	ud.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+	ID3D12GraphicsCommandList4_BuildRaytracingAccelerationStructure(cl, &ud, 0, NULL);
+	rt_uav_barrier(cl, st->dblas.buf);
+
+	ut.DestAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(st->tlas.buf);
+	ut.SourceAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(st->tlas.buf);
+	ut.ScratchAccelerationStructureData = ID3D12Resource_GetGPUVirtualAddress(st->tlas.scratch);
+	ut.Inputs = st->in_t;
+	ut.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+	ID3D12GraphicsCommandList4_BuildRaytracingAccelerationStructure(cl, &ut, 0, NULL);
+	rt_uav_barrier(cl, st->tlas.buf);
+}
+
+static void rec_bind_rt(struct bench_state *st, ID3D12GraphicsCommandList4 *cl)
+{
+	ID3D12GraphicsCommandList4_SetPipelineState1(cl, st->so);
+	ID3D12GraphicsCommandList4_SetComputeRootSignature(cl, st->rs);
+	ID3D12GraphicsCommandList4_SetComputeRootShaderResourceView(cl, 0, ID3D12Resource_GetGPUVirtualAddress(st->tlas.buf));
+	ID3D12GraphicsCommandList4_SetComputeRootShaderResourceView(cl, 1, ID3D12Resource_GetGPUVirtualAddress(st->svb));
+	ID3D12GraphicsCommandList4_SetComputeRootShaderResourceView(cl, 2, ID3D12Resource_GetGPUVirtualAddress(st->sib));
+	ID3D12GraphicsCommandList4_SetComputeRootUnorderedAccessView(cl, 3, ID3D12Resource_GetGPUVirtualAddress(st->hit_pos));
+	ID3D12GraphicsCommandList4_SetComputeRootUnorderedAccessView(cl, 4, ID3D12Resource_GetGPUVirtualAddress(st->hit_nm));
+	ID3D12GraphicsCommandList4_SetComputeRootUnorderedAccessView(cl, 5, ID3D12Resource_GetGPUVirtualAddress(st->accum));
+	ID3D12GraphicsCommandList4_SetComputeRootConstantBufferView(cl, 6, ID3D12Resource_GetGPUVirtualAddress(st->cb_buf));
+}
+
+static void rec_ray_pass(struct bench_state *st, ID3D12GraphicsCommandList4 *cl, enum bench_phase ph)
+{
+	D3D12_DISPATCH_RAYS_DESC dr = st->dr_base;
+	if (ph == PHASE_PRIMARY)
+		dr.RayGenerationShaderRecord.StartAddress = ID3D12Resource_GetGPUVirtualAddress(st->rg0);
+	else if (ph == PHASE_SHADOW)
+		dr.RayGenerationShaderRecord.StartAddress = ID3D12Resource_GetGPUVirtualAddress(st->rg1);
+	else
+		dr.RayGenerationShaderRecord.StartAddress = ID3D12Resource_GetGPUVirtualAddress(st->rg2);
+	ID3D12GraphicsCommandList4_DispatchRays(cl, &dr);
+	if (ph == PHASE_PRIMARY) {
+		rt_uav_barrier(cl, st->hit_pos);
+		rt_uav_barrier(cl, st->hit_nm);
+	}
+	rt_uav_barrier(cl, st->accum);
+}
+
+static int reset_cl(struct bench_state *st, int idx)
+{
+	RT_CHECK("Reset(alloc)", ID3D12CommandAllocator_Reset(st->alloc[idx]));
+	RT_CHECK("Reset(cl)", ID3D12GraphicsCommandList4_Reset(st->cl[idx], st->alloc[idx], NULL));
+	return 0;
+}
+
+static int submit_cl_nosync(struct bench_state *st, int idx)
+{
+	ID3D12CommandList *lists[1] = { (ID3D12CommandList *)st->cl[idx] };
+	RT_CHECK("Close", ID3D12GraphicsCommandList4_Close(st->cl[idx]));
+	ID3D12CommandQueue_ExecuteCommandLists(st->c->queue, 1, lists);
+	/* Signal after each ExecuteCommandLists forces a distinct submission /
+	 * commit boundary for end-of-commit GPU clocks without stalling the CPU. */
+	RT_CHECK("Signal", ID3D12CommandQueue_Signal(st->c->queue, st->c->fence, ++st->c->fence_value));
+	return 0;
+}
+
+static int resolve_timestamps(struct bench_state *st, UINT count, UINT64 *out_ts)
+{
+	UINT64 *ts = NULL;
+	if (reset_cl(st, 5))
+		return 1;
+	ID3D12GraphicsCommandList4_ResolveQueryData(st->cl[5], st->qheap, D3D12_QUERY_TYPE_TIMESTAMP,
+						    0, count, st->q_rb, 0);
+	if (submit_cl_nosync(st, 5) || rt_wait(st->c, st->c->fence_value, "bench_resolve_ts"))
+		return 1;
+	RT_CHECK("Map(q_rb)", ID3D12Resource_Map(st->q_rb, 0, NULL, (void **)&ts));
+	memcpy(out_ts, ts, (size_t)count * sizeof(UINT64));
+	ID3D12Resource_Unmap(st->q_rb, 0, NULL);
+	return 0;
+}
+
+static int run_batch_once(struct bench_state *st, enum bench_phase ph, UINT count, double *elapsed_ms)
+{
+	ID3D12CommandList *lists[1] = { (ID3D12CommandList *)st->cl[0] };
+	static const char *const labels[PHASE_COUNT] = {
+		"batch_as_build", "batch_as_update", "batch_primary", "batch_shadow", "batch_bounce"
+	};
+
+	if (reset_cl(st, 0))
+		return 1;
+	if (ph >= PHASE_PRIMARY)
+		rec_bind_rt(st, st->cl[0]);
+	for (UINT i = 0; i < count; i++) {
+		if (ph == PHASE_AS_BUILD)
+			rec_as_build(st, st->cl[0]);
+		else if (ph == PHASE_AS_UPDATE)
+			rec_as_update(st, st->cl[0]);
+		else
+			rec_ray_pass(st, st->cl[0], ph);
+	}
+	RT_CHECK("Close(batch)", ID3D12GraphicsCommandList4_Close(st->cl[0]));
+
+	double t0 = rt_now_ms();
+	ID3D12CommandQueue_ExecuteCommandLists(st->c->queue, 1, lists);
+	RT_CHECK("Signal(batch)", ID3D12CommandQueue_Signal(st->c->queue, st->c->fence, ++st->c->fence_value));
+	if (rt_wait(st->c, st->c->fence_value, labels[ph]))
+		return 1;
+	*elapsed_ms = rt_now_ms() - t0;
+	return 0;
+}
+
+static int measure_phase_batched(struct bench_state *st, enum bench_phase ph,
+				 UINT batch_target_ms, UINT runs,
+				 UINT *out_n, double *out_ms)
+{
+	UINT max_batch = (ph == PHASE_AS_BUILD) ? 64u : (ph == PHASE_AS_UPDATE ? 256u : 512u);
+	UINT n = 1;
+	double probe = 0.0;
+
+	/* Warm-up + calibration probe starting at N = 1 */
+	if (run_batch_once(st, ph, 1, &probe))
+		return 1;
+	if (batch_target_ms > 0) {
+		while (probe < (double)batch_target_ms * 0.65 && n < max_batch) {
+			double scale = (double)batch_target_ms / (probe > 0.05 ? probe : 0.05);
+			UINT next_n = (UINT)ceil((double)n * scale);
+			UINT min_step = (probe < (double)batch_target_ms * 0.25) ? (n * 2u) : (n + 1u);
+			UINT max_step = n * 8u;
+			if (next_n < min_step) next_n = min_step;
+			if (next_n > max_step) next_n = max_step;
+			if (next_n > max_batch) next_n = max_batch;
+			if (next_n <= n)
+				break;
+			n = next_n;
+			if (run_batch_once(st, ph, n, &probe))
+				return 1;
+			if (probe >= (double)batch_target_ms * 1.5)
+				break;
+		}
+	}
+	*out_n = n;
+	for (UINT r = 0; r < runs; r++) {
+		double el = 0.0;
+		if (run_batch_once(st, ph, n, &el))
+			return 1;
+		out_ms[r] = el / (double)n;
+	}
+	return 0;
+}
+
+static double calc_mrps(double rays, double ms)
+{
+	return ms > 0.0 ? (rays / (ms * 1000.0)) : 0.0;
+}
+
+static void dump_bench_ppm(struct bench_state *st)
+{
+	UINT64 gbuf_bytes = (UINT64)st->w * st->h * 16;
 	float *fb = (float *)malloc((size_t)gbuf_bytes);
-	UINT *rgba = (UINT *)malloc((size_t)w * h * sizeof(UINT));
-	if (fb && rgba && rt_readback(c, accum, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, gbuf_bytes, fb) == 0) {
-		for (UINT i = 0; i < w * h; i++) {
+	UINT *rgba = (UINT *)malloc((size_t)st->w * st->h * sizeof(UINT));
+	if (fb && rgba &&
+	    rt_readback(st->c, st->accum, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, gbuf_bytes, fb) == 0) {
+		for (UINT i = 0; i < st->w * st->h; i++) {
 			float r = fb[i * 4 + 0], g = fb[i * 4 + 1], b = fb[i * 4 + 2];
-			/* Reinhard tone map + gamma 2.2 */
 			r = powf(fmaxf(r / (1.0f + r), 0.0f), 1.0f / 2.2f);
 			g = powf(fmaxf(g / (1.0f + g), 0.0f), 1.0f / 2.2f);
 			b = powf(fmaxf(b / (1.0f + b), 0.0f), 1.0f / 2.2f);
@@ -635,74 +690,220 @@ static int run_bench_config(struct rt_ctx *c, UINT target_tris, UINT w, UINT h,
 			rgba[i] = R | (G << 8) | (B << 16) | 0xFF000000u;
 		}
 		char stem[64], ppm_path[MAX_PATH];
-		snprintf(stem, sizeof(stem), "bench_%u_%ux%u", total_tris, w, h);
-		rt_out_path(c, stem, "ppm", ppm_path, sizeof(ppm_path));
-		rt_write_ppm(ppm_path, w, h, rgba);
+		snprintf(stem, sizeof(stem), "bench_%u_%ux%u", st->total_tris, st->w, st->h);
+		rt_out_path(st->c, stem, "ppm", ppm_path, sizeof(ppm_path));
+		rt_write_ppm(ppm_path, st->w, st->h, rgba);
 	}
 	free(rgba);
 	free(fb);
+}
 
-	double mb, lb, hb, mu, lu, hu, mp, lp, hp, ms_, ls, hs, mbn, lbn, hbn, mc, lc, hc, mw, lw, hw, mr, lr, hr;
-	median_spread(r_build, (int)runs, &mb, &lb, &hb);
-	median_spread(r_upd,   (int)runs, &mu, &lu, &hu);
-	median_spread(r_pri,   (int)runs, &mp, &lp, &hp);
-	median_spread(r_shd,   (int)runs, &ms_, &ls, &hs);
-	median_spread(r_bnc,   (int)runs, &mbn, &lbn, &hbn);
-	median_spread(r_cpu,   (int)runs, &mc, &lc, &hc);
-	median_spread(r_wall,  (int)runs, &mw, &lw, &hw);
-	median_spread(r_mrps,  (int)runs, &mr, &lr, &hr);
+static int run_bench_config(struct rt_ctx *c, UINT target_tris, UINT w, UINT h,
+			    UINT warmup, UINT frames, UINT runs, UINT batch_ms,
+			    FILE *txt_f, FILE *csv_f)
+{
+	struct bench_state st;
+	double gpu_ms[PHASE_COUNT][BENCH_MAX_RUNS];
+	double bat_ms[PHASE_COUNT][BENCH_MAX_RUNS];
+	double r_cpu[BENCH_MAX_RUNS], r_wall[BENCH_MAX_RUNS];
+	double bat_mrps[4][BENCH_MAX_RUNS], gpu_mrps[4][BENCH_MAX_RUNS];
+	UINT bat_n[PHASE_COUNT] = { 0 };
+	double inv_freq_ms = c->env.ts_freq ? (1000.0 / (double)c->env.ts_freq) : 0.0;
+	double px_count = (double)w * (double)h;
+	int rc = 1;
 
-	printf("  bench tris=%u res=%ux%u (runs=%u frames=%u warmup=%u):\n",
-	       total_tris, w, h, runs, frames, warmup);
-	printf("    AS build:  %.3f ms (spread %.3f..%.3f)\n", mb, lb, hb);
-	printf("    AS update: %.3f ms (spread %.3f..%.3f)\n", mu, lu, hu);
-	printf("    Primary:   %.3f ms (spread %.3f..%.3f)\n", mp, lp, hp);
-	printf("    Shadow:    %.3f ms (spread %.3f..%.3f)\n", ms_, ls, hs);
-	printf("    Bounce:    %.3f ms (spread %.3f..%.3f)\n", mbn, lbn, hbn);
-	printf("    CPU rec:   %.3f ms (spread %.3f..%.3f)\n", mc, lc, hc);
-	printf("    Wall/frm:  %.3f ms (spread %.3f..%.3f)\n", mw, lw, hw);
-	printf("    Rays/sec:  %.2f Mrays/s (spread %.2f..%.2f)\n", mr, lr, hr);
+	if (runs > BENCH_MAX_RUNS) runs = BENCH_MAX_RUNS;
+	if (bench_init_state(c, target_tris, w, h, &st))
+		goto out;
+
+	/* Part 1: Per-frame GPU timestamps (one phase per ExecuteCommandLists) */
+	for (UINT run = 0; run < runs; run++) {
+		UINT64 ts[8] = { 0 };
+		update_frame_inputs(&st, 0);
+
+		/* Full AS build with tiny baseline list first */
+		if (reset_cl(&st, 0) || reset_cl(&st, 1))
+			goto out;
+		ID3D12GraphicsCommandList4_CopyBufferRegion(st.cl[0], st.dummy_buf, 0, st.cb_buf, 0, 16);
+		ID3D12GraphicsCommandList4_EndQuery(st.cl[0], st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+		rec_as_build(&st, st.cl[1]);
+		ID3D12GraphicsCommandList4_EndQuery(st.cl[1], st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+		if (submit_cl_nosync(&st, 0) || submit_cl_nosync(&st, 1) ||
+		    rt_wait(c, c->fence_value, "bench_as_build_ts") ||
+		    resolve_timestamps(&st, 2, ts))
+			goto out;
+		gpu_ms[PHASE_AS_BUILD][run] = (ts[1] >= ts[0]) ? (double)(ts[1] - ts[0]) * inv_freq_ms : 0.0;
+
+		double sum_gpu[PHASE_COUNT] = { 0 }, sum_cpu = 0.0, sum_wall = 0.0;
+		for (UINT fr = 0; fr < warmup + frames; fr++) {
+			update_frame_inputs(&st, fr);
+
+			double t_cpu0 = rt_now_ms();
+			for (int i = 0; i < 5; i++) {
+				if (reset_cl(&st, i))
+					goto out;
+			}
+			/* CL 0: tiny baseline submit for start-of-frame GPU clock */
+			ID3D12GraphicsCommandList4_CopyBufferRegion(st.cl[0], st.dummy_buf, 0, st.cb_buf, 0, 16);
+			ID3D12GraphicsCommandList4_EndQuery(st.cl[0], st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+			/* CL 1: AS update */
+			rec_as_update(&st, st.cl[1]);
+			ID3D12GraphicsCommandList4_EndQuery(st.cl[1], st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+			/* CL 2: Primary rays */
+			rec_bind_rt(&st, st.cl[2]);
+			rec_ray_pass(&st, st.cl[2], PHASE_PRIMARY);
+			ID3D12GraphicsCommandList4_EndQuery(st.cl[2], st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 2);
+			/* CL 3: Shadow rays */
+			rec_bind_rt(&st, st.cl[3]);
+			rec_ray_pass(&st, st.cl[3], PHASE_SHADOW);
+			ID3D12GraphicsCommandList4_EndQuery(st.cl[3], st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 3);
+			/* CL 4: One diffuse bounce ray */
+			rec_bind_rt(&st, st.cl[4]);
+			rec_ray_pass(&st, st.cl[4], PHASE_BOUNCE);
+			ID3D12GraphicsCommandList4_EndQuery(st.cl[4], st.qheap, D3D12_QUERY_TYPE_TIMESTAMP, 4);
+
+			for (int i = 0; i < 5; i++) {
+				if (submit_cl_nosync(&st, i))
+					goto out;
+			}
+			double cpu_ms = rt_now_ms() - t_cpu0;
+
+			if (rt_wait(c, c->fence_value, "bench_frame_ts"))
+				goto out;
+			double wall_ms = rt_now_ms() - t_cpu0;
+
+			if (resolve_timestamps(&st, 5, ts))
+				goto out;
+
+			if (fr >= warmup) {
+				for (int p = PHASE_AS_UPDATE; p < PHASE_COUNT; p++) {
+					UINT64 t_a = ts[p - 1], t_b = ts[p];
+					sum_gpu[p] += (t_b >= t_a) ? (double)(t_b - t_a) * inv_freq_ms : 0.0;
+				}
+				sum_cpu += cpu_ms;
+				sum_wall += wall_ms;
+			}
+		}
+
+		for (int p = PHASE_AS_UPDATE; p < PHASE_COUNT; p++)
+			gpu_ms[p][run] = sum_gpu[p] / (double)frames;
+		r_cpu[run] = sum_cpu / (double)frames;
+		r_wall[run] = sum_wall / (double)frames;
+		gpu_mrps[0][run] = calc_mrps(px_count, gpu_ms[PHASE_PRIMARY][run]);
+		gpu_mrps[1][run] = calc_mrps(px_count, gpu_ms[PHASE_SHADOW][run]);
+		gpu_mrps[2][run] = calc_mrps(px_count, gpu_ms[PHASE_BOUNCE][run]);
+		gpu_mrps[3][run] = calc_mrps(3.0 * px_count,
+					     gpu_ms[PHASE_PRIMARY][run] + gpu_ms[PHASE_SHADOW][run] + gpu_ms[PHASE_BOUNCE][run]);
+	}
+
+	/* Dump clean last frame before batched shadow/bounce accumulation */
+	dump_bench_ppm(&st);
+
+	/* Part 2: Batched CPU-fence timing (ExecuteCommandLists -> Fence, N in a row) */
+	update_frame_inputs(&st, 0);
+	for (int p = 0; p < PHASE_COUNT; p++) {
+		if (measure_phase_batched(&st, (enum bench_phase)p, batch_ms, runs,
+					  &bat_n[p], bat_ms[p]))
+			goto out;
+	}
+	for (UINT run = 0; run < runs; run++) {
+		bat_mrps[0][run] = calc_mrps(px_count, bat_ms[PHASE_PRIMARY][run]);
+		bat_mrps[1][run] = calc_mrps(px_count, bat_ms[PHASE_SHADOW][run]);
+		bat_mrps[2][run] = calc_mrps(px_count, bat_ms[PHASE_BOUNCE][run]);
+		bat_mrps[3][run] = calc_mrps(3.0 * px_count,
+					     bat_ms[PHASE_PRIMARY][run] + bat_ms[PHASE_SHADOW][run] + bat_ms[PHASE_BOUNCE][run]);
+	}
+
+	double bm[PHASE_COUNT], bl[PHASE_COUNT], bh[PHASE_COUNT];
+	double gm[PHASE_COUNT], gl[PHASE_COUNT], gh[PHASE_COUNT];
+	double brm[4], brl[4], brh[4], grm[4], grl[4], grh[4];
+	double mc, lc, hc, mw, lw, hw;
+	for (int p = 0; p < PHASE_COUNT; p++) {
+		median_spread(bat_ms[p], (int)runs, &bm[p], &bl[p], &bh[p]);
+		median_spread(gpu_ms[p], (int)runs, &gm[p], &gl[p], &gh[p]);
+	}
+	for (int k = 0; k < 4; k++) {
+		median_spread(bat_mrps[k], (int)runs, &brm[k], &brl[k], &brh[k]);
+		median_spread(gpu_mrps[k], (int)runs, &grm[k], &grl[k], &grh[k]);
+	}
+	median_spread(r_cpu, (int)runs, &mc, &lc, &hc);
+	median_spread(r_wall, (int)runs, &mw, &lw, &hw);
+
+	double bat_trace = bm[PHASE_PRIMARY] + bm[PHASE_SHADOW] + bm[PHASE_BOUNCE];
+	double gpu_trace = gm[PHASE_PRIMARY] + gm[PHASE_SHADOW] + gm[PHASE_BOUNCE];
+
+	static const char *const ray_lbl[3] = { "Primary", "Shadow", "Bounce" };
+	printf("  bench tris=%u res=%ux%u (runs=%u frames=%u warmup=%u batch_ms=%u):\n",
+	       st.total_tris, w, h, runs, frames, warmup, batch_ms);
+	printf("    [batched CPU-fence: ExecuteCommandLists -> Fence, N/submit]\n");
+	printf("    AS build  (N=%3u): %7.3f ms (%.3f..%.3f)\n", bat_n[0], bm[0], bl[0], bh[0]);
+	printf("    AS update (N=%3u): %7.3f ms (%.3f..%.3f)\n", bat_n[1], bm[1], bl[1], bh[1]);
+	for (int k = 0; k < 3; k++)
+		printf("    %-9s (N=%3u): %7.3f ms (%.3f..%.3f) | %7.2f Mrays/s (%.2f..%.2f)\n",
+		       ray_lbl[k], bat_n[k + 2], bm[k + 2], bl[k + 2], bh[k + 2], brm[k], brl[k], brh[k]);
+	printf("    Total rays:        %7.3f ms               | %7.2f Mrays/s (%.2f..%.2f)\n",
+	       bat_trace, brm[3], brl[3], brh[3]);
+	printf("    [per-frame GPU timestamps: 1 phase/submit]\n");
+	printf("    GPU build:         %7.3f ms (%.3f..%.3f)\n", gm[0], gl[0], gh[0]);
+	printf("    GPU update:        %7.3f ms (%.3f..%.3f)\n", gm[1], gl[1], gh[1]);
+	for (int k = 0; k < 3; k++)
+		printf("    GPU %-13s: %7.3f ms (%.3f..%.3f) | %7.2f Mrays/s (%.2f..%.2f)\n",
+		       ray_lbl[k], gm[k + 2], gl[k + 2], gh[k + 2], grm[k], grl[k], grh[k]);
+	printf("    GPU total:         %7.3f ms               | %7.2f Mrays/s (%.2f..%.2f)\n",
+	       gpu_trace, grm[3], grl[3], grh[3]);
+	printf("    CPU rec:           %7.3f ms (%.3f..%.3f)\n"
+	       "    Wall/frm:          %7.3f ms (%.3f..%.3f)\n",
+	       mc, lc, hc, mw, lw, hw);
 	fflush(stdout);
 
 	if (txt_f) {
-		fprintf(txt_f,
-			"\n[tris=%u res=%ux%u runs=%u frames=%u warmup=%u]\n"
-			"as_build_ms=%.3f (%.3f..%.3f)\n"
-			"as_update_ms=%.3f (%.3f..%.3f)\n"
-			"primary_ms=%.3f (%.3f..%.3f)\n"
-			"shadow_ms=%.3f (%.3f..%.3f)\n"
-			"bounce_ms=%.3f (%.3f..%.3f)\n"
-			"cpu_ms=%.3f (%.3f..%.3f)\n"
-			"wall_ms=%.3f (%.3f..%.3f)\n"
-			"mrays_per_sec=%.2f (%.2f..%.2f)\n",
-			total_tris, w, h, runs, frames, warmup,
-			mb, lb, hb, mu, lu, hu, mp, lp, hp, ms_, ls, hs, mbn, lbn, hbn,
-			mc, lc, hc, mw, lw, hw, mr, lr, hr);
+		static const char *const pnames[PHASE_COUNT] = {
+			"as_build", "as_update", "primary", "shadow", "bounce"
+		};
+		static const char *const rnames[4] = { "primary", "shadow", "bounce", "total" };
+		fprintf(txt_f, "\n[tris=%u res=%ux%u runs=%u frames=%u warmup=%u batch_ms=%u]\n",
+			st.total_tris, w, h, runs, frames, warmup, batch_ms);
+		fprintf(txt_f, "batch_n=%u,%u,%u,%u,%u\n",
+			bat_n[0], bat_n[1], bat_n[2], bat_n[3], bat_n[4]);
+		for (int p = 0; p < PHASE_COUNT; p++)
+			fprintf(txt_f, "fence_%s_ms=%.3f (%.3f..%.3f)\n", pnames[p], bm[p], bl[p], bh[p]);
+		for (int k = 0; k < 4; k++)
+			fprintf(txt_f, "fence_%s_mrays_s=%.2f (%.2f..%.2f)\n", rnames[k], brm[k], brl[k], brh[k]);
+		for (int p = 0; p < PHASE_COUNT; p++)
+			fprintf(txt_f, "gpu_%s_ms=%.3f (%.3f..%.3f)\n", pnames[p], gm[p], gl[p], gh[p]);
+		for (int k = 0; k < 4; k++)
+			fprintf(txt_f, "gpu_%s_mrays_s=%.2f (%.2f..%.2f)\n", rnames[k], grm[k], grl[k], grh[k]);
+		fprintf(txt_f, "cpu_ms=%.3f (%.3f..%.3f)\nwall_ms=%.3f (%.3f..%.3f)\n",
+			mc, lc, hc, mw, lw, hw);
 	}
 	if (csv_f) {
 		fprintf(csv_f,
-			"%s,%s,%u,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f\n",
-			c->env.arch, c->env.mode, total_tris, w, h, runs,
-			mb, hb - lb, mu, hu - lu, mp, hp - lp, ms_, hs - ls, mbn, hbn - lbn,
-			mc, hc - lc, mw, hw - lw, mp + ms_ + mbn, (hp + hs + hbn) - (lp + ls + lbn), mr, hr - lr);
+			"%s,%s,%u,%u,%u,%u,%u,%u,%u,%u,%u,"
+			"%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"
+			"%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,"
+			"%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"
+			"%.2f,%.2f,%.2f,%.2f,%.3f,%.3f,%.3f,%.3f\n",
+			c->env.arch, c->env.mode, st.total_tris, w, h, runs,
+			bat_n[0], bat_n[1], bat_n[2], bat_n[3], bat_n[4],
+			bm[0], bh[0] - bl[0], bm[1], bh[1] - bl[1], bm[2], bh[2] - bl[2],
+			bm[3], bh[3] - bl[3], bm[4], bh[4] - bl[4],
+			brm[0], brh[0] - brl[0], brm[1], brh[1] - brl[1],
+			brm[2], brh[2] - brl[2], brm[3], brh[3] - brl[3],
+			gm[0], gh[0] - gl[0], gm[1], gh[1] - gl[1], gm[2], gh[2] - gl[2],
+			gm[3], gh[3] - gl[3], gm[4], gh[4] - gl[4],
+			grm[0], grm[1], grm[2], grm[3],
+			mc, hc - lc, mw, hw - lw);
 	}
 	rc = 0;
 out:
-	RT_RELEASE(cl); RT_RELEASE(alloc);
-	RT_RELEASE(hg); RT_RELEASE(ms); RT_RELEASE(rg2); RT_RELEASE(rg1); RT_RELEASE(rg0);
-	RT_RELEASE(props); RT_RELEASE(so); RT_RELEASE(rs);
-	RT_RELEASE(q_rb); RT_RELEASE(qheap);
-	RT_RELEASE(cb_buf); RT_RELEASE(accum); RT_RELEASE(hit_nm); RT_RELEASE(hit_pos);
-	RT_RELEASE(inst_buf); RT_RELEASE(dib); RT_RELEASE(dvb); RT_RELEASE(sib); RT_RELEASE(svb);
-	rt_free_as(&tlas); rt_free_as(&dblas); rt_free_as(&sblas);
-	mesh_free(&dmesh); mesh_free(&smesh);
+	bench_free_state(&st);
 	return rc;
 }
 
 int case_bench(struct rt_ctx *c, int argc, char **argv)
 {
 	UINT user_tris = 0, user_w = 0, user_h = 0;
-	UINT warmup = 2, frames = 10, runs = 3;
+	UINT warmup = 2, frames = 6, runs = 3, batch_ms = 200;
 	char txt_path[MAX_PATH], csv_path[MAX_PATH];
 	FILE *txt_f = NULL, *csv_f = NULL;
 	int rc = 0;
@@ -722,7 +923,12 @@ int case_bench(struct rt_ctx *c, int argc, char **argv)
 			warmup = (UINT)strtoul(argv[++i], NULL, 10);
 		else if (!strcmp(argv[i], "--runs") && i + 1 < argc)
 			runs = (UINT)strtoul(argv[++i], NULL, 10);
+		else if (!strcmp(argv[i], "--batch-ms") && i + 1 < argc)
+			batch_ms = (UINT)strtoul(argv[++i], NULL, 10);
 	}
+
+	if (frames < 1) frames = 1;
+	if (runs < 1) runs = 1;
 
 	rt_out_path(c, "bench", "txt", txt_path, sizeof(txt_path));
 	rt_out_path(c, "bench", "csv", csv_path, sizeof(csv_path));
@@ -731,28 +937,38 @@ int case_bench(struct rt_ctx *c, int argc, char **argv)
 	if (txt_f) rt_print_env(&c->env, txt_f);
 	if (csv_f)
 		fprintf(csv_f,
-			"arch,mode,tris,width,height,runs,as_build_ms,as_build_spread,"
-			"as_update_ms,as_update_spread,primary_ms,primary_spread,"
-			"shadow_ms,shadow_spread,bounce_ms,bounce_spread,cpu_ms,cpu_spread,"
-			"wall_ms,wall_spread,trace_total_ms,trace_spread,mrays_s,mrays_spread\n");
+			"arch,mode,tris,width,height,runs,n_build,n_update,n_primary,n_shadow,n_bounce,"
+			"fence_build_ms,fence_build_spread,fence_update_ms,fence_update_spread,"
+			"fence_primary_ms,fence_primary_spread,fence_shadow_ms,fence_shadow_spread,"
+			"fence_bounce_ms,fence_bounce_spread,"
+			"fence_primary_mrays_s,fence_primary_mrays_spread,"
+			"fence_shadow_mrays_s,fence_shadow_mrays_spread,"
+			"fence_bounce_mrays_s,fence_bounce_mrays_spread,"
+			"fence_total_mrays_s,fence_total_mrays_spread,"
+			"gpu_build_ms,gpu_build_spread,gpu_update_ms,gpu_update_spread,"
+			"gpu_primary_ms,gpu_primary_spread,gpu_shadow_ms,gpu_shadow_spread,"
+			"gpu_bounce_ms,gpu_bounce_spread,"
+			"gpu_primary_mrays_s,gpu_shadow_mrays_s,gpu_bounce_mrays_s,gpu_total_mrays_s,"
+			"cpu_ms,cpu_spread,wall_ms,wall_spread\n");
 
 	if (user_tris || user_w) {
-		UINT tr = user_tris ? user_tris : 65536;
-		UINT w = user_w ? user_w : 512;
-		UINT h = user_h ? user_h : 512;
-		rc = run_bench_config(c, tr, w, h, warmup, frames, runs, txt_f, csv_f);
+		UINT tr = user_tris ? user_tris : 131072;
+		UINT w = user_w ? user_w : 1920;
+		UINT h = user_h ? user_h : 1080;
+		rc = run_bench_config(c, tr, w, h, warmup, frames, runs, batch_ms, txt_f, csv_f);
 	} else {
-		/* Default matrix: several triangle counts and resolutions, ~30-60s on GPU. */
+		/* Default matrix: several triangle counts (5k..263k) and resolutions
+		 * including 1920x1080 at 100k+ triangles, fitting in ~45-60s on GPU. */
 		static const struct { UINT tris, w, h; } suite[] = {
-			{   4096,  512, 512 },
-			{  65536,  512, 512 },
-			{ 262144,  512, 512 },
-			{  65536, 1280, 720 },
-			{ 262144, 1280, 720 },
+			{   4096,  512,  512 },
+			{  65536,  512,  512 },
+			{ 131072, 1280,  720 },
+			{ 131072, 1920, 1080 },
+			{ 262144, 1920, 1080 },
 		};
 		for (size_t i = 0; i < ARRAYSIZE(suite); i++) {
 			if (run_bench_config(c, suite[i].tris, suite[i].w, suite[i].h,
-					     warmup, frames, runs, txt_f, csv_f) != 0) {
+					     warmup, frames, runs, batch_ms, txt_f, csv_f) != 0) {
 				rc = 1;
 				break;
 			}
