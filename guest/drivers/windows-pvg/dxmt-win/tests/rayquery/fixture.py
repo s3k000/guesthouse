@@ -43,3 +43,17 @@ for table in (False, True):
     sig = words(1, 2, 24, 0, 56 + len(srv), 0)
     sig += words(0 if table else 3, 0, 48, 4, 0, 48 + len(srv)) + srv + words(0, 0)
     (out / ('table.rts' if table else 'root.rts')).write_bytes(chunk(b'RTS0', sig))
+
+def key(name):
+    h = 2166136261
+    for b in name.encode():
+        h = ((h ^ b) * 16777619) & 0xffffffff
+    return h or 1
+
+shader('pipeline', 0x60063, Path(__file__).with_name('pipeline.ll').read_text())
+lib = (out / 'pipeline.dxil').read_bytes()
+exports = b''.join(words(0, key(n), key(n)) for n in ('Generate', 'Closest', 'Miss', 'Callable'))
+binding = words(key('Callable'), 1, 0, 1, 0, 1)
+packet = words(0x52585650, 1, 2, 0, 1, 4, 1, 0) + exports + binding + words(len(lib)) + lib
+(out / 'pipeline.rt').write_bytes(packet)
+(out / 'invalid.rt').write_bytes(packet[:-4])

@@ -4,6 +4,8 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <assert.h>
+#include "../../pvg_dxr_pipeline.h"
+#define KEY(s) pvg_dxr_selector(s, sizeof(s)-1)
 
 static void submit(id<MTLCommandBuffer> cb)
 {
@@ -122,30 +124,52 @@ static void check(const uint32_t *p, const char *path)
 int main(int argc, char **argv)
 {
 	@autoreleasepool {
-		assert(argc == 3 || argc == 5);
+		assert(argc == 3 || argc == 5 || argc == 6);
 		id<MTLDevice> device = MTLCreateSystemDefaultDevice();
 		assert(device.supportsRaytracing);
 		id<MTLCommandQueue> queue = [device newCommandQueue];
 		id<MTLAccelerationStructure> blas = triangle(queue);
 		id<MTLAccelerationStructure> tlas = instance(queue, blas);
-		id<MTLBuffer> data = [device newBufferWithLength:1024+64*64*16 options:MTLResourceStorageModeShared];
+		id<MTLBuffer> data = [device newBufferWithLength:4096+64*64*16 options:MTLResourceStorageModeShared];
 		uint64_t *words = data.contents;
-		words[1] = data.gpuAddress + 1024;
+		words[1] = data.gpuAddress + 4096;
 		words[32] = data.gpuAddress + 512; // SRV descriptor table at byte 256
 		words[65] = tlas.gpuResourceID._impl;
 		words[72] = 37; // D3D12 instance contribution at byte 64
 		for (int i = 1; i < argc; ++i) {
 			words[0] = i % 2 ? words[32] : data.gpuAddress + 256;
-			memset(words+128, 0xcc, 64*64*16);
+			memset(words+512, 0xcc, 64*64*16);
 			NSError *error = nil;
 			NSURL *url = [NSURL fileURLWithPath:@(argv[i])];
 			id<MTLLibrary> lib = [device newLibraryWithURL:url error:&error];
 			if (!lib)
 				NSLog(@"%@", error);
 			assert(lib);
-			if (i > 2) {
+			if (i == 5) {
+				uint64_t va = data.gpuAddress;
+				words[2] = va + 1024;
+				uint64_t *desc = words + 128;
+				desc[0] = va + 1152;
+				desc[1] = 32;
+				desc[2] = va + 1216;
+				desc[3] = 32;
+				desc[4] = 32;
+				desc[5] = va + 1280;
+				desc[6] = 38 * 32;
+				desc[7] = 32;
+				desc[8] = va + 2560;
+				desc[9] = 64;
+				desc[10] = 64;
+				desc[11] = (64ull << 32) | 64;
+				desc[12] = 1;
+				words[1152/8] = KEY("Generate");
+				words[1216/8] = KEY("Miss");
+				words[(1280 + 37*32)/8] = KEY("Closest");
+				words[2560/8] = KEY("Callable");
+				words[2592/8] = 37;
+			} else if (i > 2) {
 				draw(queue, lib, data, tlas, blas);
-				check((uint32_t *)(words + 128), argv[i]);
+				check((uint32_t *)(words + 512), argv[i]);
 				continue;
 			}
 			id<MTLFunction> fn = [lib newFunctionWithName:@"cs_main"];
@@ -164,7 +188,7 @@ int main(int argc, char **argv)
 			[enc dispatchThreadgroups:MTLSizeMake(8,8,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
 			[enc endEncoding];
 			submit(cb);
-			check((uint32_t *)(words + 128), argv[i]);
+			check((uint32_t *)(words + 512), argv[i]);
 		}
 	}
 	return 0;
