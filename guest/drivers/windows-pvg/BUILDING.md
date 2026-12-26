@@ -159,7 +159,7 @@ structure buffer, even if a test skips its own Options5 check.
 
 The implementation supports GPU builds, refits, clones and compaction, and
 current and compacted sizes. Serialization, deserialization, visualization
-copies, local texture and sampler tables and filtered collection imports are
+copies, local static samplers and filtered collection imports are
 unsupported. The compiler bounds query traversal and source shader loops
 at 4096 steps and limits the number of shader clones in a linked kernel.
 A declared depth of 31 can therefore work for a simple recursive ray and
