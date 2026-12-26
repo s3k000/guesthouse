@@ -340,6 +340,8 @@ static void APIENTRY emit_rt_postbuild(D3D12DDI_HCOMMANDLIST hcl,
 		list, &desc, args->NumSourceAccelerationStructures, args->pSourceAccelerationStructureData);
 }
 
+#include "umd12_dxr.h"
+
 static void APIENTRY dispatch_mesh(D3D12DDI_HCOMMANDLIST hcl, UINT x, UINT y, UINT z)
 {
 	static volatile LONG once;
@@ -368,6 +370,15 @@ void umd12_fill_device_core_0080(D3D12DDI_DEVICE_FUNCS_CORE_0080 *f)
 	f->pfnCreateAmplificationShader = create_as;
 	f->pfnCreateMeshShader = create_ms;
 
+	f->pfnCalcPrivateStateObjectSize = rt_state_size;
+	f->pfnCreateStateObject = rt_state_create;
+	f->pfnDestroyStateObject = rt_destroy;
+	f->pfnCalcPrivateAddToStateObjectSize = rt_add_size;
+	f->pfnAddToStateObject = rt_state_add;
+	f->pfnGetShaderIdentifier = rt_identifier;
+	f->pfnGetShaderStackSize = rt_shader_stack;
+	f->pfnGetPipelineStackSize = rt_pipeline_stack;
+	f->pfnSetPipelineStackSize = rt_set_stack;
 	f->pfnGetRaytracingAccelerationStructurePrebuildInfo = get_rt_as_prebuild_info;
 
 	f->pfnCalcPrivateCommandQueueSize = calc_queue_size;
@@ -396,6 +407,8 @@ void umd12_fill_cmdlist_3d_0074(D3D12DDI_COMMAND_LIST_FUNCS_3D_0074 *f)
 	f->pfnBuildRaytracingAccelerationStructure = build_rt_as;
 	f->pfnCopyRaytracingAccelerationStructure = copy_rt_as;
 	f->pfnEmitRaytracingAccelerationStructurePostbuildInfo = emit_rt_postbuild;
+	f->pfnSetPipelineState1 = rt_set_state;
+	f->pfnDispatchRays = rt_dispatch;
 	f->pfnDispatchMesh = dispatch_mesh;
 	f->pfnPresent = present;
 }
