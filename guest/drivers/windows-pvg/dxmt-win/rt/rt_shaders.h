@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: MIT */
+/* Made by rt/make.sh with DXC; do not edit. */
+#ifndef RT_SHADERS_H
+#define RT_SHADERS_H
+#include "rt_shader_rt_cs_rq_root.h"
+#include "rt_shader_rt_cs_rq_table.h"
+#include "rt_shader_rt_vs_rq_fs.h"
+#include "rt_shader_rt_ps_rq_root.h"
+#include "rt_shader_rt_lib_basic.h"
+#include "rt_shader_rt_lib_features.h"
+#include "rt_shader_rt_lib_recursion.h"
+#include "rt_shader_rt_lib_bench.h"
+#endif

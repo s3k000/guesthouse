@@ -542,6 +542,10 @@ for arch in arm64 x64; do
 		-o "$out/obj/d3d12logic$suffix.exe" -ld3d12 -ldxgi -ldxguid -ld3dcompiler_47
 	"$arch_cc" -std=gnu11 -O2 -Wall -Wextra -Werror -mconsole "$src/d3d12conservative.c" \
 		-o "$out/obj/d3d12conservative$suffix.exe" -ld3d12 -ldxgi -ldxguid -ld3dcompiler_47
+	"$arch_cc" -std=gnu11 -O2 -Wall -Wextra -Werror -mconsole -I"$src" \
+		"$src/d3d12rt.c" "$src/d3d12rt_as.c" "$src/d3d12rt_rq.c" \
+		"$src/d3d12rt_pipe.c" "$src/d3d12rt_scene.c" "$src/d3d12rt_bench.c" \
+		-o "$out/obj/d3d12rt$suffix.exe" -ld3d12 -ldxgi -ldxguid -lm
 	build_d3d12more "$arch_cc" "$suffix"
 done
 "$cc" -O2 -Wall -Wextra -Werror -mconsole "$src/d3d9tri.c" -o "$out/obj/d3d9tri.exe" \
@@ -580,6 +584,7 @@ cp "$d3d11_dll" "$d3d12_dll" "$dxgi_dll" "$out/obj/winemetal.dll" \
 	"$out/obj/d3d12caps.exe" "$out/obj/d3d12caps-x64.exe" "$out/obj/d3d12cs.exe" "$out/obj/d3d12sm6.exe" "$out/obj/d3d12sm6-x64.exe" \
 	"$out/obj/d3d12logic.exe" "$out/obj/d3d12logic-x64.exe" \
 	"$out/obj/d3d12conservative.exe" "$out/obj/d3d12conservative-x64.exe" \
+	"$out/obj/d3d12rt.exe" "$out/obj/d3d12rt-x64.exe" \
 	"$out/obj/d3d12more.exe" "$out/obj/d3d12more-x64.exe" \
 	"$out/obj/d3d9tri.exe" "$out/obj/d3d9tri-x64.exe" \
 	"$out/obj/d3d12multi.exe" "$out/obj/d3d12multi-x64.exe" \
