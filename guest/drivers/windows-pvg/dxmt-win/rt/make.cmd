@@ -1,0 +1,27 @@
+@echo off
+REM SPDX-License-Identifier: MIT
+REM Compiles all d3d12rt HLSL shaders to signed DXIL .cso blobs on Windows
+REM using the official DirectXShaderCompiler release (dxc.exe + dxil.dll).
+REM Usage: make.cmd PATH_TO_DXC_EXE OUT_DIR
+setlocal enabledelayedexpansion
+
+if "%~2"=="" (
+    echo usage: make.cmd PATH_TO_DXC_EXE OUT_DIR
+    exit /b 2
+)
+set "DXC=%~1"
+set "OUT=%~2"
+set "HERE=%~dp0"
+if not exist "%OUT%" mkdir "%OUT%"
+
+"%DXC%" -T cs_6_5 -E cs_rq_root  -Fo "%OUT%\rt_cs_rq_root.cso"  "%HERE%rayquery.hlsl" || exit /b 1
+"%DXC%" -T cs_6_5 -E cs_rq_table -DRQ_TABLE -Fo "%OUT%\rt_cs_rq_table.cso" "%HERE%rayquery.hlsl" || exit /b 1
+"%DXC%" -T vs_6_5 -E vs_rq_fs    -Fo "%OUT%\rt_vs_rq_fs.cso"    "%HERE%rayquery.hlsl" || exit /b 1
+"%DXC%" -T ps_6_5 -E ps_rq_root  -Fo "%OUT%\rt_ps_rq_root.cso"  "%HERE%rayquery.hlsl" || exit /b 1
+"%DXC%" -T lib_6_3 -Fo "%OUT%\rt_lib_basic.cso"     "%HERE%rt_basic.hlsl"     || exit /b 1
+"%DXC%" -T lib_6_3 -Fo "%OUT%\rt_lib_features.cso"  "%HERE%rt_features.hlsl"  || exit /b 1
+"%DXC%" -T lib_6_3 -Fo "%OUT%\rt_lib_recursion.cso" "%HERE%rt_recursion.hlsl" || exit /b 1
+"%DXC%" -T lib_6_3 -Fo "%OUT%\rt_lib_bench.cso"     "%HERE%rt_bench.hlsl"     || exit /b 1
+
+echo OK: all 8 DXIL blobs compiled into %OUT%
+exit /b 0
