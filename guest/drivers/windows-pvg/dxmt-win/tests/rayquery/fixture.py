@@ -65,3 +65,8 @@ for name, srv, uav in [('descriptors', (3, 0, 0), (4, 8, 0)),
     local = words(key('Generate'), 0, 0, *srv) + words(key('Generate'), 0, 0, *uav)
     packet = words(0x52585650, 1, 2, 0, 1, 4, 3, 0) + exports + binding + local + words(len(lib)) + lib
     (out / (name + '.rt')).write_bytes(packet)
+
+# A non-opaque quad shares an exact diagonal. IgnoreHit still updates the payload.
+edge = b''.join(words(0, key(n), key(n)) for n in ('Generate', 'Ignore'))
+packet = words(0x52585650, 1, 1, 0, 1, 2, 0, 0) + edge + words(len(lib)) + lib
+(out / 'edge.rt').write_bytes(packet)

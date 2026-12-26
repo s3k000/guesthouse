@@ -32,16 +32,19 @@ static id<MTLAccelerationStructure> build(id<MTLCommandQueue> queue,
 	return as;
 }
 
-static id<MTLAccelerationStructure> triangle(id<MTLCommandQueue> queue)
+static id<MTLAccelerationStructure> triangles(id<MTLCommandQueue> queue, bool quad)
 {
-	const float v[] = {8, 8, 0, 56, 8, 0, 32, 56, 0};
+	const float tri[] = {8, 8, 0, 56, 8, 0, 32, 56, 0};
+	const float square[] = {0, 0, 0, 64, 0, 0, 64, 64, 0, 0, 0, 0, 64, 64, 0, 0, 64, 0};
+	const float *v = quad ? square : tri;
+	NSUInteger bytes = quad ? sizeof(square) : sizeof(tri);
 	MTLAccelerationStructureTriangleGeometryDescriptor *geo =
 		[MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
-	geo.vertexBuffer = [queue.device newBufferWithBytes:v length:sizeof(v) options:MTLResourceStorageModeShared];
+	geo.vertexBuffer = [queue.device newBufferWithBytes:v length:bytes options:MTLResourceStorageModeShared];
 	geo.vertexFormat = MTLAttributeFormatFloat3;
 	geo.vertexStride = 12;
-	geo.triangleCount = 1;
-	geo.opaque = YES;
+	geo.triangleCount = quad ? 2 : 1;
+	geo.opaque = !quad;
 	MTLPrimitiveAccelerationStructureDescriptor *desc = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
 	desc.geometryDescriptors = @[geo];
 	return build(queue, desc);
@@ -124,11 +127,11 @@ static void check(const uint32_t *p, const char *path)
 int main(int argc, char **argv)
 {
 	@autoreleasepool {
-		assert(argc == 3 || argc == 5 || argc == 6 || argc == 8);
+		assert(argc == 3 || argc == 5 || argc == 6 || argc == 8 || argc == 9);
 		id<MTLDevice> device = MTLCreateSystemDefaultDevice();
 		assert(device.supportsRaytracing);
 		id<MTLCommandQueue> queue = [device newCommandQueue];
-		id<MTLAccelerationStructure> blas = triangle(queue);
+		id<MTLAccelerationStructure> blas = triangles(queue, false);
 		id<MTLAccelerationStructure> tlas = instance(queue, blas);
 		id<MTLBuffer> data = [device newBufferWithLength:4096+64*64*16 options:MTLResourceStorageModeShared];
 		uint64_t *words = data.contents;
@@ -167,7 +170,14 @@ int main(int argc, char **argv)
 				words[(1280 + 37*32)/8] = KEY("Closest");
 				words[2560/8] = KEY("Callable");
 				words[2592/8] = 37;
-				if (i >= 6) {
+				if (i == 8) {
+					blas = triangles(queue, true);
+					tlas = instance(queue, blas);
+					words[0] = words[32];
+					words[1] = va + 4096;
+					words[65] = tlas.gpuResourceID._impl;
+					words[(1280 + 37*32)/8] = (uint64_t)KEY("Ignore") << 32;
+				} else if (i >= 6) {
 					// Global u0 is unbound. Only the local record can reach the output.
 					words[0] = words[32];
 					words[1] = 0;
@@ -198,6 +208,16 @@ int main(int argc, char **argv)
 			[enc dispatchThreadgroups:MTLSizeMake(64/group.width,64/group.height,1) threadsPerThreadgroup:group];
 			[enc endEncoding];
 			submit(cb);
+			if (i == 8) {
+				const uint32_t *p = (uint32_t *)(words + 512);
+				unsigned errors = 0;
+				for (int pixel = 0; pixel < 4096; ++pixel)
+					errors += p[pixel*4] != 1;
+				fprintf(stderr, "%s: %u incorrect any-hit counts of 4096 pixels\n", argv[i], errors);
+				if (errors)
+					return 1;
+				continue;
+			}
 			check((uint32_t *)(words + 512), argv[i]);
 		}
 	}

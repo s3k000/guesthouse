@@ -88,8 +88,20 @@ define void @Miss(%Payload* %p) {
   ret void
 }
 
+declare void @dx.op.ignoreHit(i32)
+
+; Count one invocation even on the shared edge of two coplanar triangles.
+define void @Ignore(%Payload* %p, %Triangle* %attr) {
+  %ptr = getelementptr %Payload, %Payload* %p, i32 0, i32 0
+  %old = load i32, i32* %ptr
+  %new = add i32 %old, 1
+  store i32 %new, i32* %ptr
+  call void @dx.op.ignoreHit(i32 155)
+  unreachable
+}
+
 !dx.shaderModel = !{!0}
-!dx.entryPoints = !{!1, !2, !3, !4, !5}
+!dx.entryPoints = !{!1, !2, !3, !4, !5, !17}
 !dx.resources = !{!6}
 !0 = !{!"lib", i32 6, i32 3}
 !1 = !{null, !"", null, !6, null}
@@ -108,3 +120,5 @@ define void @Miss(%Payload* %p) {
 !14 = !{i32 0, %Scene* @scene, !"scene", i32 0, i32 0, i32 1, i32 16, i32 0, null}
 !15 = !{i32 0, %Output* @output, !"output", i32 0, i32 0, i32 1, i32 11, i1 false, i1 false, i1 false, null}
 !16 = !{i32 0, %Local* @constants, !"local", i32 1, i32 0, i32 1, i32 4, null}
+!17 = !{void (%Payload*, %Triangle*)* @Ignore, !"Ignore", null, null, !18}
+!18 = !{i32 8, i32 9}

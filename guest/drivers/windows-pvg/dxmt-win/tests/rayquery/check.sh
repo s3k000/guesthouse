@@ -9,7 +9,7 @@ mkdir -p "$out"
 python3 "$here/fixture.py" "$out" "$tools/llvm15-mac/bin/llvm-as"
 # Windows DDI shader blobs have DXIL metadata and may lack RDAT.
 "$tools/airconv-mac/bin/airconvtest" --dxr-exports "$out/pipeline.dxil" > "$out/exports"
-printf '%s\n' Callable Closest Generate Miss > "$out/expected"
+printf '%s\n' Callable Closest Generate Ignore Miss > "$out/expected"
 LC_ALL=C sort "$out/exports" | cmp "$out/expected" -
 if "$tools/airconv-mac/bin/airconvtest" --dxr-exports "$out/query.dxil"; then
     echo "compute shader accepted as a ray library" >&2
@@ -19,7 +19,7 @@ for kind in root table; do
     "$tools/airconv-mac/bin/airconvtest" "$out/query.dxil" "$out/$kind.metallib" cs_main "$out/$kind.rts"
     "$tools/airconv-mac/bin/airconvtest" "$out/pixel.dxil" "$out/ps-$kind.metallib" ps_main "$out/$kind.rts"
 done
-for kind in pipeline descriptors ranges; do
+for kind in pipeline descriptors ranges edge; do
     "$tools/airconv-mac/bin/airconvtest" "$out/$kind.rt" "$out/$kind.metallib" cs_main "$out/root.rts"
 done
 if "$tools/airconv-mac/bin/airconvtest" "$out/invalid.rt" "$out/invalid.metallib" cs_main "$out/root.rts" 2>"$out/invalid.log"; then
@@ -31,5 +31,5 @@ grep -q 'truncated library' "$out/invalid.log"
 if [ "${RUN_GPU:-0}" = 1 ]; then
     /usr/bin/clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework Metal "$here/run.m" -o "$out/run"
     "$out/run" "$out/root.metallib" "$out/table.metallib" "$out/ps-root.metallib" "$out/ps-table.metallib" "$out/pipeline.metallib" \
-        "$out/descriptors.metallib" "$out/ranges.metallib"
+        "$out/descriptors.metallib" "$out/ranges.metallib" "$out/edge.metallib"
 fi
