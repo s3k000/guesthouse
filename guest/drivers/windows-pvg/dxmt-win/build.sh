@@ -149,24 +149,16 @@ if xcrun -sdk macosx metal --version >/dev/null 2>&1; then
 			helper_names="$helper_names $name"
 		done
 	done
+	set --
 else
-	echo "WARNING: xcrun metal is not available: DXMT's own helper library is NOT built;" >&2
-	echo "WARNING: its functions other than helpers/*.ll stay placeholders that FAIL when used." >&2
+	echo "Using the host's runtime Metal compiler for DXMT and driver helpers" >&2
+	set -- "$dxmt_metal" "$src"/helpers/*.metal
 fi
-# shellcheck disable=SC2086
-python3 - "$out/gen" $helper_names <<'PY'
-import os, sys
-gen, names = sys.argv[1], sys.argv[2:]
-lines = ["/* Made by build.sh: helpers (.ll) and DXMT's dxmt_command.metal, through air2metallib. */", ""]
-for i, n in enumerate(names):
-    data = open(os.path.join(gen, n + ".metallib"), "rb").read()
-    lines.append("static const unsigned char helper_%d[%d] = {%s};" % (i, len(data), ",".join(str(b) for b in data)))
-lines.append("#define HELPER_COUNT %d" % len(names))
-lines.append("static const char *const helper_names[HELPER_COUNT] = {%s};" % ",".join('"%s"' % n for n in names))
-lines.append("static const unsigned char *const helper_bytes[HELPER_COUNT] = {%s};" % ",".join("helper_%d" % i for i in range(len(names))))
-lines.append("static const unsigned long helper_sizes[HELPER_COUNT] = {%s};" % ",".join("sizeof(helper_%d)" % i for i in range(len(names))))
-open(os.path.join(gen, "helper_libraries.h"), "w").write("\n".join(lines) + "\n")
-PY
+# Explicit AIR helpers take precedence over functions of the same name in MSL.
+for name in $helper_names; do
+	set -- "$out/gen/$name.metallib" "$@"
+done
+python3 "$src/helpers/libraries.py" "$out/gen/helper_libraries.h" "$@"
 
 wm_parts="winemetal_pvg wm_objects wm_resources wm_views wm_pipelines wm_commands wm_residency wm_heap"
 # shellcheck disable=SC2086,SC2046

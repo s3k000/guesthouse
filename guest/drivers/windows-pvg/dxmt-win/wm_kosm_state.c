@@ -8,12 +8,8 @@
 #include "kosm_records.h"
 #include "helper_libraries.h"
 
-struct helper_cache {
-	uint32_t lib_id;
-	uint32_t fn_id;
-};
-
-static struct helper_cache helper_cache[HELPER_COUNT];
+static uint32_t helper_lib[HELPER_LIBS];
+static uint32_t helper_fn[HELPER_COUNT];
 
 void wm_kosm_texture_cpu_copy(obj_handle_t tex_h, struct WMTOrigin origin, struct WMTSize size,
 			      uint64_t level, uint64_t slice, struct WMTMemoryPointer data,
@@ -238,7 +234,7 @@ static bool has_bytes(const void *hay, size_t hay_len, const char *needle)
 	return false;
 }
 
-static bool send_create_library(const void *bytes, uint32_t size, uint32_t *id_out)
+static bool send_create_library(const void *bytes, uint32_t size, bool msl, uint32_t *id_out)
 {
 	uint32_t id = wm_kosm_alloc_id(false);
 	uint32_t reg = 0, off = 0;
@@ -247,13 +243,16 @@ static bool send_create_library(const void *bytes, uint32_t size, uint32_t *id_o
 
 	if (!id)
 		return false;
-	if (!wm_kosm_stage_blob(bytes, size, &reg, &off)) {
+	if ((msl && (!wm_kosm_device_page() || !(wm_kosm_device_page()->caps.features & KOSM_FEATURE_MSL))) ||
+	    !wm_kosm_stage_blob(bytes, size, &reg, &off)) {
 		wm_kosm_free_id(id);
 		return false;
 	}
 	memset(&r, 0, sizeof(r));
 	r.hdr = KOSM_HDR(KOSM_OP_CREATE_LIBRARY, KOSM_WORDS(struct kosm_create_library),
-			 KOSM_LIBRARY_METALLIB);
+			 msl ? KOSM_LIBRARY_MSL : KOSM_LIBRARY_METALLIB);
+	if (msl)
+		r.msl_version = 0x30001u; // same language level as the offline build
 	r.id = id;
 	r.blob.region = reg;
 	r.blob.offset = off;
@@ -316,7 +315,7 @@ obj_handle_t wm_kosm_new_library(obj_handle_t data, obj_handle_t *err_out)
 	}
 	uint32_t lid = 0;
 
-	if (!send_create_library(d->u.data.data, (uint32_t)d->u.data.length, &lid)) {
+	if (!send_create_library(d->u.data.data, (uint32_t)d->u.data.length, false, &lid)) {
 		set_error(err_out, "newLibrary: failed to queue library");
 		return 0;
 	}
@@ -338,6 +337,23 @@ obj_handle_t wm_kosm_new_library(obj_handle_t data, obj_handle_t *err_out)
 	return h;
 }
 
+// A source library can contain many entry points. Compile it only once.
+uint32_t wm_kosm_helper_function(const char *name)
+{
+	for (unsigned i = 0; i < HELPER_COUNT; i++) {
+		if (strcmp(helper_names[i], name))
+			continue;
+		unsigned lib = helper_library[i];
+		if (!helper_lib[lib] && !send_create_library(helper_bytes[lib], helper_sizes[lib],
+							    helper_msl[lib], &helper_lib[lib]))
+			return 0;
+		if (!helper_fn[i] && !send_create_function(helper_lib[lib], name, &helper_fn[i]))
+			return 0;
+		return helper_fn[i];
+	}
+	return 0;
+}
+
 obj_handle_t wm_kosm_new_function(obj_handle_t library, const char *name)
 {
 	struct object *l = get(library, K_LIBRARY);
@@ -346,30 +362,13 @@ obj_handle_t wm_kosm_new_function(obj_handle_t library, const char *name)
 	if (!l || l->u.kosm.subkind != WK_LIBRARY || !name)
 		return 0;
 	if (l->u.kosm.placeholder) {
-		unsigned i;
-
-		for (i = 0; i < HELPER_COUNT; i++)
-			if (!strcmp(helper_names[i], name))
-				break;
 		h = new_object(K_FUNCTION);
 		if (!h)
 			return 0;
 		objects[h].u.kosm.subkind = WK_FUNCTION;
-		if (i < HELPER_COUNT) {
-			if (!helper_cache[i].fn_id) {
-				uint32_t lid = 0, fid = 0;
-				if (send_create_library(helper_bytes[i], (uint32_t)helper_sizes[i], &lid) &&
-				    send_create_function(lid, name, &fid)) {
-					helper_cache[i].lib_id = lid;
-					helper_cache[i].fn_id = fid;
-				}
-			}
-			if (helper_cache[i].fn_id) {
-				objects[h].u.kosm.id = helper_cache[i].fn_id;
-				objects[h].u.kosm.owns_id = false;
-				return h;
-			}
-		}
+		objects[h].u.kosm.id = wm_kosm_helper_function(name);
+		if (objects[h].u.kosm.id)
+			return h;
 		objects[h].u.kosm.placeholder = true;
 		snprintf(objects[h].u.kosm.placeholder_name,
 			 sizeof(objects[h].u.kosm.placeholder_name), "%s", name);

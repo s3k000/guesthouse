@@ -1,6 +1,6 @@
 # Building the Windows graphics driver
 
-Everything here is cross-built on an arm64 Mac. Nothing needs Visual Studio, the package's catalog is made on Windows. The production DXMT shader helpers use Xcode's Metal compiler. The kernel driver is built with clang and lld-link against Microsoft's driver kit. The user-mode parts are built with llvm-mingw.
+Everything here is cross-built on an arm64 Mac. Nothing needs Visual Studio, the package's catalog is made on Windows. With Xcode, DXMT shader helpers compile at build time. Without its Metal toolchain, winemetal sends the remaining Metal sources to a host with `KOSM_FEATURE_MSL` on first use. The kernel driver is built with clang and lld-link against Microsoft's driver kit. The user-mode parts are built with llvm-mingw.
 
 ## What you need
 
