@@ -1,0 +1,15 @@
+diff --git a/src/d3d12/d3d12_descriptor_heap.cpp b/src/d3d12/d3d12_descriptor_heap.cpp
+index 4290b19..12278e4 100644
+--- a/src/d3d12/d3d12_descriptor_heap.cpp
++++ b/src/d3d12/d3d12_descriptor_heap.cpp
+@@ -425,6 +425,10 @@ public:
+     if (mapped_argument_buffer_) {
+       auto &gpu_storage = mapped_argument_buffer_[Index];
+       gpu_storage.ZeroFilled = {{}};
++      // An AS SRV has no resource object. Its location is the GPU address
++      // of the header, which may be built or copied after descriptor creation.
++      if (pDesc->ViewDimension == D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE)
++        gpu_storage.SRVBuffer.pointer = pDesc->RaytracingAccelerationStructure.Location;
+     }
+     return S_OK;
+   }
