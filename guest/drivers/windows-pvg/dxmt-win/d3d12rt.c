@@ -588,7 +588,7 @@ static const struct case_entry g_cases[] = {
 
 static void print_usage(void)
 {
-	printf("usage: d3d12rt [system|warp|dxmt] CASE|all|stress|bench|window|list [options]\n"
+	printf("usage: d3d12rt [system|warp|dxmt] CASE|all|stress|bench|bench_rec|bench_cpu|window|list [options]\n"
 	       "options:\n"
 	       "  --out DIR       output folder for .ppm / .txt / .csv (default: .)\n"
 	       "  --width N       image width for test cases (default: 64)\n"
@@ -596,18 +596,34 @@ static void print_usage(void)
 	       "  --timeout MS    fence wait timeout in ms (default: 10000)\n"
 	       "  --force-dxr     skip Options5 RaytracingTier check (default on in dxmt mode)\n"
 	       "bench options:\n"
+	       "  --suite cmp     run 132k and 264k tris at 720p and 1080p\n"
 	       "  --tris N        triangle target (default suite: 4k, 65k, 131k, 262k)\n"
 	       "  --res WxH       resolution (default suite: 512x512, 1280x720, 1920x1080)\n"
 	       "  --frames N      timed frames per run (default: 6)\n"
 	       "  --warmup N      warm-up frames excluded (default: 2)\n"
 	       "  --runs N        measured runs per config (default: 3)\n"
 	       "  --batch-ms MS   target ms per batched CPU-fence phase (default: 200)\n"
+	       "bench_rec options:\n"
+	       "  --res WxH       resolution (default: 1280x720)\n"
+	       "  --grid N        plane tessellation grid (default: 64 -> 32k tris)\n"
+	       "  --depth 1..4    recursion depth (default: 4)\n"
+	       "  --runs N        measured runs (default: 3)\n"
+	       "  --batch-ms MS   target ms per batch (default: 200)\n"
+	       "bench_cpu options:\n"
+	       "  --updates N     small BLAS updates per frame (default: 64)\n"
+	       "  --tlas-updates N TLAS updates per frame (default: 8)\n"
+	       "  --dispatches N  small DispatchRays per frame (default: 64)\n"
+	       "  --disp-size N   side length of each DispatchRays (default: 16)\n"
+	       "  --frames N      timed frames per run (default: 40)\n"
+	       "  --warmup N      warm-up frames excluded (default: 8)\n"
+	       "  --runs N        measured runs (default: 3)\n"
 	       "window options:\n"
 	       "  --res WxH       target swap-chain resolution (default: 1280x720)\n"
 	       "  --resize WxH    initial size before single resize to --res (auto if omitted)\n"
 	       "  --seconds N     timed duration at target size in seconds (default: 5)\n"
 	       "  --tris N        triangle target for bench scene (default: 65536)\n"
-	       "  --sync 0|1      DXGI Present sync interval (default: 0)\n");
+	       "  --sync 0|1      DXGI Present sync interval (default: 0)\n"
+	       "  --no-tearing    do not use DXGI_PRESENT_ALLOW_TEARING when sync=0\n");
 }
 
 int main(int argc, char **argv)
@@ -628,7 +644,7 @@ int main(int argc, char **argv)
 	if (!strcmp(argv[argi], "list")) {
 		for (size_t i = 0; i < ARRAYSIZE(g_cases); i++)
 			printf("%s\n", g_cases[i].name);
-		printf("stress\nbench\nwindow\nall\n");
+		printf("stress\nbench\nbench_rec\nbench_cpu\nwindow\nall\n");
 		return 0;
 	}
 	if (!strcmp(argv[argi], "system") || !strcmp(argv[argi], "warp") || !strcmp(argv[argi], "dxmt")) {
@@ -666,6 +682,12 @@ int main(int argc, char **argv)
 	if (!strcmp(target, "bench")) {
 		rc = case_bench(&c, argc - bench_argi, argv + bench_argi);
 		printf("CASE bench: %s\n", rc == 0 ? "PASS" : "FAIL");
+	} else if (!strcmp(target, "bench_rec")) {
+		rc = case_bench_rec(&c, argc - bench_argi, argv + bench_argi);
+		printf("CASE bench_rec: %s\n", rc == 0 ? "PASS" : "FAIL");
+	} else if (!strcmp(target, "bench_cpu")) {
+		rc = case_bench_cpu(&c, argc - bench_argi, argv + bench_argi);
+		printf("CASE bench_cpu: %s\n", rc == 0 ? "PASS" : "FAIL");
 	} else if (!strcmp(target, "window")) {
 		rc = case_window(&c, argc - bench_argi, argv + bench_argi);
 		printf("CASE window: %s\n", rc == 0 ? "PASS" : "FAIL");

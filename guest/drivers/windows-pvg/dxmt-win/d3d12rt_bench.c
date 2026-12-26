@@ -858,6 +858,7 @@ int case_bench(struct rt_ctx *c, int argc, char **argv)
 {
 	UINT user_tris = 0, user_w = 0, user_h = 0;
 	UINT warmup = 2, frames = 6, runs = 3, batch_ms = 200;
+	bool cmp_suite = false;
 	char txt_path[MAX_PATH], csv_path[MAX_PATH];
 	FILE *txt_f = NULL, *csv_f = NULL;
 	int rc = 0;
@@ -867,7 +868,9 @@ int case_bench(struct rt_ctx *c, int argc, char **argv)
 		return 1;
 	}
 	for (int i = 0; i < argc; i++) {
-		if (!strcmp(argv[i], "--tris") && i + 1 < argc)
+		if (!strcmp(argv[i], "--suite") && i + 1 < argc && !strcmp(argv[++i], "cmp"))
+			cmp_suite = true;
+		else if (!strcmp(argv[i], "--tris") && i + 1 < argc)
 			user_tris = (UINT)strtoul(argv[++i], NULL, 10);
 		else if (!strcmp(argv[i], "--res") && i + 1 < argc)
 			sscanf(argv[++i], "%ux%u", &user_w, &user_h);
@@ -910,6 +913,20 @@ int case_bench(struct rt_ctx *c, int argc, char **argv)
 		UINT w = user_w ? user_w : 1920;
 		UINT h = user_h ? user_h : 1080;
 		rc = run_bench_config(c, tr, w, h, warmup, frames, runs, batch_ms, txt_f, csv_f);
+	} else if (cmp_suite) {
+		static const struct { UINT tris, w, h; } cmp[] = {
+			{ 131072, 1280,  720 },
+			{ 131072, 1920, 1080 },
+			{ 262144, 1280,  720 },
+			{ 262144, 1920, 1080 },
+		};
+		for (size_t i = 0; i < ARRAYSIZE(cmp); i++) {
+			if (run_bench_config(c, cmp[i].tris, cmp[i].w, cmp[i].h,
+					     warmup, frames, runs, batch_ms, txt_f, csv_f) != 0) {
+				rc = 1;
+				break;
+			}
+		}
 	} else {
 		/* Default matrix: several triangle counts (5k..263k) and resolutions
 		 * including 1920x1080 at 100k+ triangles, fitting in ~45-60s on GPU. */

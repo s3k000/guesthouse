@@ -49,6 +49,9 @@ struct win_state {
 	IDXGIFactory4 *fac;
 	IDXGISwapChain1 *sc1;
 	IDXGISwapChain3 *sc3;
+	bool tearing_supported;
+	bool tearing_used;
+	UINT display_hz;
 	ID3D12DescriptorHeap *rtv_heap;
 	UINT rtv_inc;
 	ID3D12Resource *bb[WIN_BUF_COUNT];
@@ -123,9 +126,10 @@ static int win_resize(struct win_state *st, UINT new_w, UINT new_h)
 	SetWindowPos(st->hwnd, HWND_TOP, px, py, ww, wh, SWP_SHOWWINDOW);
 	pump_messages();
 
+	UINT sc_flags = st->tearing_used ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
 	RT_CHECK("ResizeBuffers",
 		 IDXGISwapChain3_ResizeBuffers(st->sc3, WIN_BUF_COUNT, new_w, new_h,
-						DXGI_FORMAT_R8G8B8A8_UNORM, 0));
+						DXGI_FORMAT_R8G8B8A8_UNORM, sc_flags));
 	return win_acquire_size_deps(st, new_w, new_h);
 }
 
@@ -191,11 +195,18 @@ static void win_free(struct win_state *st)
 }
 
 static int win_init(struct rt_ctx *c, UINT target_tris, UINT init_w, UINT init_h,
-		    UINT target_w, UINT target_h, struct win_state *st)
+		    UINT target_w, UINT target_h, UINT sync_interval, bool want_tearing,
+		    struct win_state *st)
 {
 	WNDCLASSW wc;
+	DEVMODEW dm;
 	memset(st, 0, sizeof(*st));
 	st->c = c;
+
+	memset(&dm, 0, sizeof(dm));
+	dm.dmSize = sizeof(dm);
+	if (EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &dm))
+		st->display_hz = dm.dmDisplayFrequency;
 
 	memset(&wc, 0, sizeof(wc));
 	wc.lpfnWndProc = rt_wndproc;
@@ -222,6 +233,17 @@ static int win_init(struct rt_ctx *c, UINT target_tris, UINT init_w, UINT init_h
 	RT_CHECK("CreateDXGIFactory4", rt_create_factory(&IID_IDXGIFactory4, (void **)&st->fac));
 	IDXGIFactory4_MakeWindowAssociation(st->fac, st->hwnd, DXGI_MWA_NO_ALT_ENTER);
 
+	BOOL allow_tearing = FALSE;
+	IDXGIFactory5 *fac5 = NULL;
+	if (SUCCEEDED(IDXGIFactory4_QueryInterface(st->fac, &IID_IDXGIFactory5, (void **)&fac5))) {
+		if (FAILED(IDXGIFactory5_CheckFeatureSupport(fac5, DXGI_FEATURE_PRESENT_ALLOW_TEARING,
+							     &allow_tearing, sizeof(allow_tearing))))
+			allow_tearing = FALSE;
+		IDXGIFactory5_Release(fac5);
+	}
+	st->tearing_supported = allow_tearing != FALSE;
+	st->tearing_used = (sync_interval == 0) && want_tearing && st->tearing_supported;
+
 	DXGI_SWAP_CHAIN_DESC1 sd;
 	memset(&sd, 0, sizeof(sd));
 	sd.Width = init_w;
@@ -232,9 +254,18 @@ static int win_init(struct rt_ctx *c, UINT target_tris, UINT init_w, UINT init_h
 	sd.BufferCount = WIN_BUF_COUNT;
 	sd.Scaling = DXGI_SCALING_STRETCH;
 	sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-	RT_CHECK("CreateSwapChainForHwnd",
-		 IDXGIFactory4_CreateSwapChainForHwnd(st->fac, (IUnknown *)c->queue, st->hwnd,
-						      &sd, NULL, NULL, &st->sc1));
+	sd.Flags = st->tearing_used ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
+	HRESULT hr_sc = IDXGIFactory4_CreateSwapChainForHwnd(st->fac, (IUnknown *)c->queue, st->hwnd,
+							     &sd, NULL, NULL, &st->sc1);
+	if (FAILED(hr_sc) && st->tearing_used) {
+		printf("  NOTE: CreateSwapChainForHwnd(ALLOW_TEARING) failed 0x%08lx, retrying without tearing\n",
+		       (unsigned long)hr_sc);
+		st->tearing_used = false;
+		sd.Flags = 0;
+		hr_sc = IDXGIFactory4_CreateSwapChainForHwnd(st->fac, (IUnknown *)c->queue, st->hwnd,
+							     &sd, NULL, NULL, &st->sc1);
+	}
+	RT_CHECK("CreateSwapChainForHwnd", hr_sc);
 	RT_CHECK("QI SwapChain3",
 		 IDXGISwapChain1_QueryInterface(st->sc1, &IID_IDXGISwapChain3, (void **)&st->sc3));
 
@@ -508,7 +539,8 @@ static int win_render_frame(struct win_state *st, UINT fr, UINT sync_interval,
 	RT_CHECK("Close(window)", ID3D12GraphicsCommandList4_Close(st->cl));
 	ID3D12CommandList *lists[1] = { (ID3D12CommandList *)st->cl };
 	ID3D12CommandQueue_ExecuteCommandLists(st->c->queue, 1, lists);
-	RT_CHECK("Present", IDXGISwapChain3_Present(st->sc3, sync_interval, 0));
+	UINT pflags = (sync_interval == 0 && st->tearing_used) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+	RT_CHECK("Present", IDXGISwapChain3_Present(st->sc3, sync_interval, pflags));
 	RT_CHECK("Signal(frame)",
 		 ID3D12CommandQueue_Signal(st->c->queue, st->c->fence, ++st->c->fence_value));
 	if (rt_wait(st->c, st->c->fence_value, "window_frame"))
@@ -547,7 +579,7 @@ int case_window(struct rt_ctx *c, int argc, char **argv)
 	UINT target_w = 1280, target_h = 720, init_w = 0, init_h = 0;
 	UINT tris = 65536, sync_interval = 0;
 	double seconds = 5.0;
-	bool do_resize = true;
+	bool do_resize = true, want_tearing = true;
 	struct win_state st;
 	double *dts = NULL;
 	int rc = 1;
@@ -569,6 +601,8 @@ int case_window(struct rt_ctx *c, int argc, char **argv)
 			sync_interval = (UINT)strtoul(argv[++i], NULL, 10);
 		else if (!strcmp(argv[i], "--no-resize"))
 			do_resize = false;
+		else if (!strcmp(argv[i], "--no-tearing"))
+			want_tearing = false;
 	}
 	if (seconds < 0.5) seconds = 0.5;
 	if (!do_resize) {
@@ -583,7 +617,7 @@ int case_window(struct rt_ctx *c, int argc, char **argv)
 	dts = (double *)malloc(WIN_MAX_SAMPLES * sizeof(double));
 	if (!dts)
 		return 1;
-	if (win_init(c, tris, init_w, init_h, target_w, target_h, &st))
+	if (win_init(c, tris, init_w, init_h, target_w, target_h, sync_interval, want_tearing, &st))
 		goto out;
 
 	/* Pre-resize frames to prove presenting works at initial size */
@@ -648,8 +682,9 @@ int case_window(struct rt_ctx *c, int argc, char **argv)
 		mg[p] = sum_gpu[p] / (double)n_frames;
 	double mg_tot = mg[0] + mg[1] + mg[2] + mg[3] + mg[4];
 
-	printf("  window res=%ux%u (resized %ux%u -> %ux%u, tris=%u, sync=%u):\n",
-	       target_w, target_h, init_w, init_h, target_w, target_h, st.total_tris, sync_interval);
+	printf("  window res=%ux%u (resized %ux%u -> %ux%u, tris=%u, sync=%u, display_hz=%u, tearing_supported=%u, tearing_used=%u):\n",
+	       target_w, target_h, init_w, init_h, target_w, target_h, st.total_tris, sync_interval,
+	       st.display_hz, st.tearing_supported ? 1u : 0u, st.tearing_used ? 1u : 0u);
 	printf("    frames=%u elapsed=%.3f s fps=%.2f\n", n_frames, elapsed_s, fps);
 	printf("    frame_ms: median=%.3f p95=%.3f p99=%.3f min=%.3f max=%.3f\n",
 	       p50, p95, p99, mn, mx);
@@ -662,13 +697,14 @@ int case_window(struct rt_ctx *c, int argc, char **argv)
 	if (tf) {
 		rt_print_env(&c->env, tf);
 		fprintf(tf,
-			"res=%ux%u init_res=%ux%u tris=%u sync=%u\n"
+			"res=%ux%u init_res=%ux%u tris=%u sync=%u display_hz=%u tearing_supported=%u tearing_used=%u\n"
 			"frames=%u elapsed_s=%.3f fps=%.2f\n"
 			"frame_ms_median=%.3f p95=%.3f p99=%.3f min=%.3f max=%.3f\n"
 			"gpu_update_ms=%.3f gpu_primary_ms=%.3f gpu_shadow_ms=%.3f "
 			"gpu_bounce_ms=%.3f gpu_tonemap_ms=%.3f gpu_total_ms=%.3f\n"
 			"saved_frame=%s\n",
 			target_w, target_h, init_w, init_h, st.total_tris, sync_interval,
+			st.display_hz, st.tearing_supported ? 1u : 0u, st.tearing_used ? 1u : 0u,
 			n_frames, elapsed_s, fps, p50, p95, p99, mn, mx,
 			mg[0], mg[1], mg[2], mg[3], mg[4], mg_tot, ppm_path);
 		fclose(tf);
@@ -676,14 +712,15 @@ int case_window(struct rt_ctx *c, int argc, char **argv)
 	FILE *cf = fopen(csv_path, "w");
 	if (cf) {
 		fprintf(cf,
-			"arch,mode,tris,width,height,init_w,init_h,sync,frames,elapsed_s,fps,"
-			"median_ms,p95_ms,p99_ms,min_ms,max_ms,"
+			"arch,mode,tris,width,height,init_w,init_h,sync,display_hz,tearing_supported,tearing_used,"
+			"frames,elapsed_s,fps,median_ms,p95_ms,p99_ms,min_ms,max_ms,"
 			"gpu_update_ms,gpu_primary_ms,gpu_shadow_ms,gpu_bounce_ms,gpu_tonemap_ms,gpu_total_ms\n");
 		fprintf(cf,
-			"%s,%s,%u,%u,%u,%u,%u,%u,%u,%.3f,%.2f,%.3f,%.3f,%.3f,%.3f,%.3f,"
+			"%s,%s,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.3f,%.2f,%.3f,%.3f,%.3f,%.3f,%.3f,"
 			"%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n",
 			c->env.arch, c->env.mode, st.total_tris, target_w, target_h, init_w, init_h,
-			sync_interval, n_frames, elapsed_s, fps, p50, p95, p99, mn, mx,
+			sync_interval, st.display_hz, st.tearing_supported ? 1u : 0u, st.tearing_used ? 1u : 0u,
+			n_frames, elapsed_s, fps, p50, p95, p99, mn, mx,
 			mg[0], mg[1], mg[2], mg[3], mg[4], mg_tot);
 		fclose(cf);
 	}

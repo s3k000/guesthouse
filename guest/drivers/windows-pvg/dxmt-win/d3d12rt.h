@@ -12,7 +12,7 @@
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
-#include <dxgi1_4.h>
+#include <dxgi1_5.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -212,5 +212,9 @@ int case_bench(struct rt_ctx *c, int argc, char **argv);
 
 /* Windowed DXGI swap-chain benchmark (d3d12rt_win.c) */
 int case_window(struct rt_ctx *c, int argc, char **argv);
+
+/* Extra recursion & CPU-overhead benchmarks (d3d12rt_bench2.c) */
+int case_bench_rec(struct rt_ctx *c, int argc, char **argv);
+int case_bench_cpu(struct rt_ctx *c, int argc, char **argv);
 
 #endif

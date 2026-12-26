@@ -545,7 +545,7 @@ for arch in arm64 x64; do
 	"$arch_cc" -std=gnu11 -O2 -Wall -Wextra -Werror -mconsole -I"$src" \
 		"$src/d3d12rt.c" "$src/d3d12rt_as.c" "$src/d3d12rt_rq.c" \
 		"$src/d3d12rt_pipe.c" "$src/d3d12rt_scene.c" "$src/d3d12rt_stress.c" \
-		"$src/d3d12rt_bench.c" "$src/d3d12rt_win.c" \
+		"$src/d3d12rt_bench.c" "$src/d3d12rt_bench2.c" "$src/d3d12rt_win.c" \
 		-o "$out/obj/d3d12rt$suffix.exe" -ld3d12 -ldxgi -ldxguid -luser32 -lm
 	build_d3d12more "$arch_cc" "$suffix"
 done
