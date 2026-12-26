@@ -60,6 +60,46 @@ static id<MTLAccelerationStructure> instance(id<MTLCommandQueue> queue, id<MTLAc
 	return build(queue, desc);
 }
 
+static void draw(id<MTLCommandQueue> queue, id<MTLLibrary> lib, id<MTLBuffer> data,
+		 id<MTLAccelerationStructure> tlas, id<MTLAccelerationStructure> blas)
+{
+	id<MTLDevice> device = queue.device;
+	assert(device.supportsRaytracingFromRender);
+	NSError *error = nil;
+	NSString *source = @"#include <metal_stdlib>\nusing namespace metal;\n"
+		"vertex float4 full(uint i [[vertex_id]]) {"
+		"return float4(i == 1 ? 3 : -1, i == 2 ? 3 : -1, 0, 1); }";
+	id<MTLLibrary> vs = [device newLibraryWithSource:source options:nil error:&error];
+	if (!vs)
+		NSLog(@"%@", error);
+	assert(vs);
+	MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
+	desc.vertexFunction = [vs newFunctionWithName:@"full"];
+	desc.fragmentFunction = [lib newFunctionWithName:@"ps_main"];
+	desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+	id<MTLRenderPipelineState> pso = [device newRenderPipelineStateWithDescriptor:desc error:&error];
+	if (!pso)
+		NSLog(@"%@", error);
+	assert(pso);
+	MTLTextureDescriptor *target = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+										 width:64 height:64 mipmapped:NO];
+	target.usage = MTLTextureUsageRenderTarget;
+	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+	pass.colorAttachments[0].texture = [device newTextureWithDescriptor:target];
+	pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+	pass.colorAttachments[0].storeAction = MTLStoreActionDontCare;
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
+	[enc setRenderPipelineState:pso];
+	[enc useResource:blas usage:MTLResourceUsageRead stages:MTLRenderStageFragment];
+	[enc useResource:tlas usage:MTLResourceUsageRead stages:MTLRenderStageFragment];
+	[enc useResource:data usage:MTLResourceUsageRead | MTLResourceUsageWrite stages:MTLRenderStageFragment];
+	[enc setFragmentBuffer:data offset:0 atIndex:0];
+	[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+	[enc endEncoding];
+	submit(cb);
+}
+
 static void check(const uint32_t *p, const char *path)
 {
 	unsigned hits = 0, errors = 0;
@@ -82,7 +122,7 @@ static void check(const uint32_t *p, const char *path)
 int main(int argc, char **argv)
 {
 	@autoreleasepool {
-		assert(argc == 3);
+		assert(argc == 3 || argc == 5);
 		id<MTLDevice> device = MTLCreateSystemDefaultDevice();
 		assert(device.supportsRaytracing);
 		id<MTLCommandQueue> queue = [device newCommandQueue];
@@ -95,7 +135,7 @@ int main(int argc, char **argv)
 		words[65] = tlas.gpuResourceID._impl;
 		words[72] = 37; // D3D12 instance contribution at byte 64
 		for (int i = 1; i < argc; ++i) {
-			words[0] = i == 1 ? words[32] : data.gpuAddress + 256;
+			words[0] = i % 2 ? words[32] : data.gpuAddress + 256;
 			memset(words+128, 0xcc, 64*64*16);
 			NSError *error = nil;
 			NSURL *url = [NSURL fileURLWithPath:@(argv[i])];
@@ -103,6 +143,11 @@ int main(int argc, char **argv)
 			if (!lib)
 				NSLog(@"%@", error);
 			assert(lib);
+			if (i > 2) {
+				draw(queue, lib, data, tlas, blas);
+				check((uint32_t *)(words + 128), argv[i]);
+				continue;
+			}
 			id<MTLFunction> fn = [lib newFunctionWithName:@"cs_main"];
 			assert(fn);
 			id<MTLComputePipelineState> pso = [device newComputePipelineStateWithFunction:fn error:&error];

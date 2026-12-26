@@ -3,6 +3,7 @@
 from pathlib import Path
 import struct
 import sys
+import subprocess
 
 def words(*v):
     return struct.pack('<%dI' % len(v), *v)
@@ -11,9 +12,31 @@ def chunk(tag, data):
     return b'DXBC' + bytes(16) + words(1, 44 + len(data), 1, 36) + tag + words(len(data)) + data
 
 out = Path(sys.argv[1])
-code = (out / 'query.bc').read_bytes()
-program = words(0x50065, 6 + len(code) // 4) + b'DXIL' + words(0x105, 16, len(code)) + code
-(out / 'query.dxil').write_bytes(chunk(b'DXIL', program))
+def shader(name, version, source):
+    bc = out / (name + '.bc')
+    subprocess.run([sys.argv[2], '-o', str(bc), '-'], input=source.encode(), check=True)
+    code = bc.read_bytes()
+    program = words(version, 6 + len(code) // 4) + b'DXIL' + words(0x105, 16, len(code)) + code
+    (out / (name + '.dxil')).write_bytes(chunk(b'DXIL', program))
+
+cs = Path(__file__).with_name('query.ll').read_text()
+shader('query', 0x50065, cs)
+# Use the same query and UAV in a pixel shader. SV_Position includes the half-pixel offset.
+ps = cs.replace('declare i32 @dx.op.threadId.i32(i32, i32)',
+                'declare float @dx.op.loadInput.f32(i32, i32, i32, i8, i32)')
+ps = ps[:ps.index('  %x =')] + '''  %ox = call float @dx.op.loadInput.f32(i32 4, i32 0, i32 0, i8 0, i32 undef)
+  %oy = call float @dx.op.loadInput.f32(i32 4, i32 0, i32 0, i8 1, i32 undef)
+  %x = fptoui float %ox to i32
+  %y = fptoui float %oy to i32
+''' + ps[ps.index('  %row ='):]
+ps = ps.replace('!"cs"', '!"ps"').replace('null, !2, !7', '!7, !2, null')
+ps = ps[:ps.index('!7 =')] + '''!7 = !{!8, null, null}
+!8 = !{!9}
+!9 = !{i32 0, !"SV_Position", i8 9, i8 3, !10, i8 4, i32 1, i8 4, i32 0, i8 0, null}
+!10 = !{i32 0}
+'''
+shader('pixel', 0x65, ps)
+
 for table in (False, True):
     # t0 at byte zero, u0 at byte eight. A table holds one AS SRV.
     srv = words(1, 56, 0, 1, 0, 0, 0) if table else words(0, 0)
