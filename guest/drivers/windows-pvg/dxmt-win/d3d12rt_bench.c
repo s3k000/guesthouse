@@ -293,7 +293,7 @@ static int run_bench_config(struct rt_ctx *c, UINT target_tris, UINT w, UINT h,
 	ID3D12CommandAllocator *alloc = NULL;
 	ID3D12GraphicsCommandList4 *cl = NULL;
 	double r_build[BENCH_MAX_RUNS], r_upd[BENCH_MAX_RUNS], r_pri[BENCH_MAX_RUNS];
-	double r_shd[BENCH_MAX_RUNS], r_bnc[BENCH_MAX_RUNS], r_cpu[BENCH_MAX_RUNS], r_mrps[BENCH_MAX_RUNS];
+	double r_shd[BENCH_MAX_RUNS], r_bnc[BENCH_MAX_RUNS], r_cpu[BENCH_MAX_RUNS], r_wall[BENCH_MAX_RUNS], r_mrps[BENCH_MAX_RUNS];
 	double inv_freq_ms = c->env.ts_freq ? (1000.0 / (double)c->env.ts_freq) : 0.0;
 	int rc = 1;
 
@@ -508,7 +508,7 @@ static int run_bench_config(struct rt_ctx *c, UINT target_tris, UINT w, UINT h,
 		r_build[run] = (ts[1] >= ts[0]) ? (double)(ts[1] - ts[0]) * inv_freq_ms : 0.0;
 		ID3D12Resource_Unmap(q_rb, 0, NULL);
 
-		double sum_upd = 0, sum_pri = 0, sum_shd = 0, sum_bnc = 0, sum_cpu = 0;
+		double sum_upd = 0, sum_pri = 0, sum_shd = 0, sum_bnc = 0, sum_cpu = 0, sum_wall = 0;
 		for (UINT fr = 0; fr < warmup + frames; fr++) {
 			float dyn_y = -0.35f + 0.18f * sinf((float)fr * 0.45f);
 			/* Update dynamic sphere vertex Y on upload buffer for real refit */
@@ -595,6 +595,7 @@ static int run_bench_config(struct rt_ctx *c, UINT target_tris, UINT w, UINT h,
 			if (FAILED(ID3D12CommandQueue_Signal(c->queue, c->fence, ++c->fence_value)) ||
 			    rt_wait(c, c->fence_value, "bench_frame"))
 				goto out;
+			double wall_ms = rt_now_ms() - t_cpu0;
 
 			if (fr >= warmup) {
 				ID3D12Resource_Map(q_rb, 0, NULL, (void **)&ts);
@@ -603,6 +604,7 @@ static int run_bench_config(struct rt_ctx *c, UINT target_tris, UINT w, UINT h,
 				sum_shd += (ts[5] >= ts[4]) ? (double)(ts[5] - ts[4]) * inv_freq_ms : 0.0;
 				sum_bnc += (ts[7] >= ts[6]) ? (double)(ts[7] - ts[6]) * inv_freq_ms : 0.0;
 				sum_cpu += cpu_ms;
+				sum_wall += wall_ms;
 				ID3D12Resource_Unmap(q_rb, 0, NULL);
 			}
 		}
@@ -612,6 +614,7 @@ static int run_bench_config(struct rt_ctx *c, UINT target_tris, UINT w, UINT h,
 		r_shd[run] = sum_shd / (double)frames;
 		r_bnc[run] = sum_bnc / (double)frames;
 		r_cpu[run] = sum_cpu / (double)frames;
+		r_wall[run] = sum_wall / (double)frames;
 		double trace_ms = r_pri[run] + r_shd[run] + r_bnc[run];
 		r_mrps[run] = trace_ms > 0.0 ? ((3.0 * (double)w * (double)h) / (trace_ms * 1000.0)) : 0.0;
 	}
@@ -639,13 +642,14 @@ static int run_bench_config(struct rt_ctx *c, UINT target_tris, UINT w, UINT h,
 	free(rgba);
 	free(fb);
 
-	double mb, lb, hb, mu, lu, hu, mp, lp, hp, ms_, ls, hs, mbn, lbn, hbn, mc, lc, hc, mr, lr, hr;
+	double mb, lb, hb, mu, lu, hu, mp, lp, hp, ms_, ls, hs, mbn, lbn, hbn, mc, lc, hc, mw, lw, hw, mr, lr, hr;
 	median_spread(r_build, (int)runs, &mb, &lb, &hb);
 	median_spread(r_upd,   (int)runs, &mu, &lu, &hu);
 	median_spread(r_pri,   (int)runs, &mp, &lp, &hp);
 	median_spread(r_shd,   (int)runs, &ms_, &ls, &hs);
 	median_spread(r_bnc,   (int)runs, &mbn, &lbn, &hbn);
 	median_spread(r_cpu,   (int)runs, &mc, &lc, &hc);
+	median_spread(r_wall,  (int)runs, &mw, &lw, &hw);
 	median_spread(r_mrps,  (int)runs, &mr, &lr, &hr);
 
 	printf("  bench tris=%u res=%ux%u (runs=%u frames=%u warmup=%u):\n",
@@ -656,6 +660,7 @@ static int run_bench_config(struct rt_ctx *c, UINT target_tris, UINT w, UINT h,
 	printf("    Shadow:    %.3f ms (spread %.3f..%.3f)\n", ms_, ls, hs);
 	printf("    Bounce:    %.3f ms (spread %.3f..%.3f)\n", mbn, lbn, hbn);
 	printf("    CPU rec:   %.3f ms (spread %.3f..%.3f)\n", mc, lc, hc);
+	printf("    Wall/frm:  %.3f ms (spread %.3f..%.3f)\n", mw, lw, hw);
 	printf("    Rays/sec:  %.2f Mrays/s (spread %.2f..%.2f)\n", mr, lr, hr);
 	fflush(stdout);
 
@@ -668,16 +673,18 @@ static int run_bench_config(struct rt_ctx *c, UINT target_tris, UINT w, UINT h,
 			"shadow_ms=%.3f (%.3f..%.3f)\n"
 			"bounce_ms=%.3f (%.3f..%.3f)\n"
 			"cpu_ms=%.3f (%.3f..%.3f)\n"
+			"wall_ms=%.3f (%.3f..%.3f)\n"
 			"mrays_per_sec=%.2f (%.2f..%.2f)\n",
 			total_tris, w, h, runs, frames, warmup,
-			mb, lb, hb, mu, lu, hu, mp, lp, hp, ms_, ls, hs, mbn, lbn, hbn, mc, lc, hc, mr, lr, hr);
+			mb, lb, hb, mu, lu, hu, mp, lp, hp, ms_, ls, hs, mbn, lbn, hbn,
+			mc, lc, hc, mw, lw, hw, mr, lr, hr);
 	}
 	if (csv_f) {
 		fprintf(csv_f,
-			"%s,%s,%u,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f\n",
+			"%s,%s,%u,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f\n",
 			c->env.arch, c->env.mode, total_tris, w, h, runs,
 			mb, hb - lb, mu, hu - lu, mp, hp - lp, ms_, hs - ls, mbn, hbn - lbn,
-			mc, hc - lc, mp + ms_ + mbn, (hp + hs + hbn) - (lp + ls + lbn), mr, hr - lr);
+			mc, hc - lc, mw, hw - lw, mp + ms_ + mbn, (hp + hs + hbn) - (lp + ls + lbn), mr, hr - lr);
 	}
 	rc = 0;
 out:
@@ -727,7 +734,7 @@ int case_bench(struct rt_ctx *c, int argc, char **argv)
 			"arch,mode,tris,width,height,runs,as_build_ms,as_build_spread,"
 			"as_update_ms,as_update_spread,primary_ms,primary_spread,"
 			"shadow_ms,shadow_spread,bounce_ms,bounce_spread,cpu_ms,cpu_spread,"
-			"trace_total_ms,trace_spread,mrays_s,mrays_spread\n");
+			"wall_ms,wall_spread,trace_total_ms,trace_spread,mrays_s,mrays_spread\n");
 
 	if (user_tris || user_w) {
 		UINT tr = user_tris ? user_tris : 65536;
