@@ -54,7 +54,7 @@ struct pvg_rt_sizes {
 	uint64_t result, build, update;
 };
 
-#ifdef _WIN32
+#ifdef WINEMETAL_API
 // Private compute command, with the wmtcmd_base prefix.
 #define PVG_RT_COMMAND 0x5254u
 struct pvg_rt_command {

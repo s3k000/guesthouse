@@ -20,6 +20,7 @@
 #define KOSM_MTL_STAGE_MESH        (1u << 4)
 #define KOSM_MTL_STAGE_DISPATCH    (1u << 27)
 #define KOSM_MTL_STAGE_BLIT        (1u << 28)
+#define KOSM_MTL_STAGE_AS          (1u << 29)
 #define KOSM_MTL_STAGE_ALL         0x7c00001fu
 
 #define KOSM_MTL_RENDER_VERTEX     (1u << 0)
@@ -99,6 +100,7 @@ struct wm_kosm_obj {
 	uint64_t event_value;
 
 	// Acceleration structures (KOSM_FEATURE_RAY_QUERY)
+	struct wm_rt_storage *structures; // RT v2 storage owned by this buffer
 	uint64_t as_token;
 	uint8_t as_kind;
 };
@@ -213,6 +215,7 @@ void wm_kosm_defer_id_destroy(uint32_t id, uint64_t after_commit);
 void wm_kosm_reap(void);
 
 // Object destruction hook (wm_objects.c) and shared resource helpers.
+void wm_rt_free_buffer(struct wm_kosm_obj *k, uint64_t after);
 obj_handle_t wm_kosm_destroy_object(obj_handle_t h);
 uint32_t wm_kosm_bpp(uint32_t fmt);
 uint32_t wm_kosm_bc_bytes(uint32_t fmt);

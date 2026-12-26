@@ -918,6 +918,8 @@ obj_handle_t wm_kosm_destroy_object(obj_handle_t h)
 		uint32_t buf_id = k->owns_id ? k->id : 0;
 		bool priv_slice = k->is_private && k->slab_alloc_size && k->region_id;
 
+		if (k->structures)
+			wm_rt_free_buffer(k, after);
 		if (buf_id && k->placed_views && wm_kosm_placed_return(k, after))
 			buf_id = 0;
 		if (buf_id && !priv_slice)

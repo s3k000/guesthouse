@@ -238,6 +238,14 @@ bool wm_kosm_alloc_inline_bytes(struct wm_kosm_cb *cb, const void *bytes, uint64
 	return true;
 }
 
+void *wm_kosm_alloc_geometry(struct wm_kosm_cb *cb, uint32_t length, struct kosm_ref *ref)
+{
+	void *va;
+	if (!alloc_cb_slab(cb, length, &ref->region, &ref->offset, NULL, &va))
+		return NULL;
+	return va;
+}
+
 bool wm_kosm_alloc_temp_ref(struct wm_kosm_cb *cb, uint32_t length, struct kosm_ref *ref_out)
 {
 	uint32_t reg = 0, off = 0;
@@ -840,7 +848,7 @@ void wm_kosm_cb_commit(obj_handle_t cmdbuf)
 			struct kosm_ref ref;
 		} cm;
 		memset(&cm, 0, sizeof(cm));
-		cm.c.hdr = KOSM_HDR(KOSM_OP_COMMIT, KOSM_WORDS(cm), 0);
+		cm.c.hdr = KOSM_HDR(KOSM_OP_COMMIT, KOSM_WORDS(cm), cb->has_as ? KOSM_COMMIT_AS << 8 : 0);
 		cm.c.commit_no = kosm_u64_make(cno);
 		cm.ref.region = cb->chunks[0].region;
 		cm.ref.offset = cb->chunks[0].offset;

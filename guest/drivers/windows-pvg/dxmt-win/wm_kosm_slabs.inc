@@ -233,7 +233,7 @@ static bool alloc_from_slab(bool streams, uint64_t size, uint64_t align, bool gp
 	bool heap = !streams && gpu64k && align == (4u << 20);
 	uint32_t bytes = heap ? HEAP_SLAB_BYTES : (streams ? STREAM_SLAB_BYTES : SLAB_BYTES);
 
-	if (heap && need > bytes - eff_align + 1)
+	if (need > bytes || (heap && need > bytes - eff_align + 1))
 		return false;
 	for (int pass = 0; pass < 2; pass++) {
 		for (unsigned si = 0; si < MOST_SLABS; si++) {

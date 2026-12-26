@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: MIT
+// Run the actual RT v2 recorder on a Mac with a local ring and value slots.
+#include <assert.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+
+#define WM_KOSM_ENC_PRIV_H
+#define WINEMETAL_API
+#define EnterCriticalSection(x) ((void)0)
+#define LeaveCriticalSection(x) ((void)0)
+#define KOSM_MTL_STAGE_DISPATCH (1u << 27)
+#define KOSM_MTL_STAGE_AS (1u << 29)
+#define KOSM_MTL_STAGE_ALL 0x7c00001fu
+
+typedef uint64_t obj_handle_t;
+struct WMTMemoryPointer { void *ptr; };
+struct wm_kosm_obj {
+	uint64_t size, gpu_address;
+	int subkind;
+	struct wm_rt_storage *structures;
+};
+struct object { struct { struct wm_kosm_obj kosm; } u; };
+struct wm_kosm_cb { unsigned as_geometries, pending_for_compute, pending_for_render, has_as, failed; };
+struct wm_kosm_enc { struct wm_kosm_cb *cb; unsigned sub_ops, has_pipeline; };
+struct wm_kosm_slab { int unused; };
+
+#include "../wm_kosm_rt.h"
+
+enum { K_BUFFER = 1, WK_BUFFER, MAX_IDS = 256 };
+static struct object buffer;
+static struct wm_kosm_slab slab;
+static union { struct kosm_device_page dp; unsigned char data[4096]; } page;
+static struct kosm_as_geometry geometry[8];
+static uint64_t values[MAX_IDS];
+static uint32_t ids, queries, creates, destroys, dispatches, barriers;
+static uint32_t records[256], words;
+
+static const struct kosm_device_page *wm_kosm_device_page(void) { return &page.dp; }
+static uint32_t wm_kosm_next_serial(void) { return 7; }
+static uint32_t wm_kosm_alloc_id(bool low) { (void)low; assert(ids + 1 < MAX_IDS); return ++ids; }
+static void wm_kosm_free_id(uint32_t id) { (void)id; }
+static void wm_kosm_defer_id_destroy(uint32_t id, uint64_t after) { assert(id && after); destroys++; }
+static uint64_t wm_kosm_last_commit(void) { return 9; }
+static uint64_t wm_kosm_destroy_commit_no(void) { return 10; }
+static uint32_t wm_kosm_cs_table(void) { return 1; }
+static struct object *get(uint64_t id, int kind) { return id == 1 && kind == K_BUFFER ? &buffer : NULL; }
+static void wm_kosm_fail_cb(struct wm_kosm_cb *cb, const char *why) { (void)why; cb->failed++; }
+static uint32_t wm_kosm_helper_function(const char *name) { assert(name); return 42; }
+
+static bool wm_kosm_ring_write(const void *rec, uint32_t bytes)
+{
+	uint32_t hdr = *(const uint32_t *)rec;
+	assert(bytes == kosm_hdr_words(hdr) * 4);
+	assert(!kosm_hdr_arg(hdr));
+	switch (kosm_hdr_op(hdr)) {
+	case KOSM_OP_QUERY_AS_SIZES2: {
+		const struct kosm_query_as_sizes2 *r = rec;
+		assert(r->slot[0] != r->slot[1] && r->slot[1] != r->slot[2] && r->slot[0] != r->slot[2]);
+		if (r->type == KOSM_AS2_TOP) {
+			assert(!r->geometries.region && !r->geometries.offset);
+		} else {
+			assert(r->geometries.region == 11 && !kosm_u64_get(geometry[0].input));
+		}
+		values[r->slot[0]] = 4096;
+		values[r->slot[1]] = 1280;
+		values[r->slot[2]] = 0;
+		queries++;
+		break;
+	}
+	case KOSM_OP_CREATE_AS2: {
+		const struct kosm_create_as2 *r = rec;
+		assert(r->id && r->token_slot && r->id != r->token_slot && !r->pad);
+		values[r->id] = 100 + r->id;
+		values[r->token_slot] = 300 + r->id;
+		creates++;
+		break;
+	}
+	case KOSM_OP_CREATE_COMPUTE_PIPELINE: break;
+	default: assert(0);
+	}
+	return true;
+}
+
+static bool wm_kosm_wait_value(uint32_t slot, uint32_t serial, uint64_t *result, uint32_t *status)
+{
+	assert(serial == 7 && slot < MAX_IDS);
+	*status = 0;
+	*result = values[slot];
+	return true;
+}
+
+static bool wm_kosm_shared_alloc(uint64_t bytes, uint64_t align, bool high, struct wm_kosm_slab **s,
+				  uint32_t *region, uint32_t *offset, uint32_t *len, uint64_t *gpu, void **mapped)
+{
+	assert(bytes <= sizeof(geometry) && align == 4 && !high);
+	*s = &slab; *region = 11; *offset = 0; *len = bytes; *gpu = 0; *mapped = geometry;
+	return true;
+}
+
+static void wm_kosm_shared_free_deferred(struct wm_kosm_slab *s, uint32_t off, uint32_t len, uint64_t after)
+{
+	assert(s == &slab && !off && len && after);
+}
+
+static void *wm_kosm_alloc_geometry(struct wm_kosm_cb *cb, uint32_t bytes, struct kosm_ref *ref)
+{
+	assert(cb && bytes <= sizeof(geometry));
+	ref->region = 12;
+	return geometry;
+}
+
+static bool wm_kosm_alloc_inline_bytes(struct wm_kosm_cb *cb, const void *p, uint64_t len, uint64_t *gpu)
+{
+	assert(cb && p && len);
+	*gpu = 0x3000;
+	return true;
+}
+
+static void wm_kosm_stream_emit_obj(struct wm_kosm_cb *cb, uint32_t op, uint32_t id)
+{
+	assert(cb && op == KOSM_OP_S_COMPUTE_PIPELINE && id);
+	dispatches++;
+}
+static void wm_kosm_emit_set_addr(struct wm_kosm_enc *e, uint32_t table, uint32_t slot, uint64_t address)
+{
+	assert(e && table == 1 && !slot && address == 0x3000);
+}
+static void wm_kosm_emit_set_table(struct wm_kosm_enc *e, uint32_t op, uint32_t stages, uint32_t table)
+{
+	assert(e && op == KOSM_OP_S_COMPUTE_TABLE && !stages && table == 1);
+}
+static void wm_kosm_emit_barrier(struct wm_kosm_cb *cb, uint32_t arg, uint32_t after, uint32_t before)
+{
+	assert(cb && (arg == KOSM_BARRIER_ENCODER_STAGES || arg == KOSM_BARRIER_QUEUE_STAGES));
+	assert((after | before) & KOSM_MTL_STAGE_AS);
+	barriers++;
+}
+
+static void *wm_kosm_stream_emit_fixed(struct wm_kosm_cb *cb, uint32_t bytes)
+{
+	assert(cb && words + bytes / 4 <= sizeof(records) / 4);
+	uint32_t *r = records + words;
+	words += bytes / 4;
+	return r;
+}
+
+#include "../wm_kosm_rt.c"
+#include "../wm_kosm_rt_encode.c"
+
+int main(void)
+{
+	struct kosm_rt_caps *caps = (void *)(page.data + KOSM_RT_CAPS_OFFSET);
+	*caps = (struct kosm_rt_caps){.bytes = sizeof(*caps), .max_instances = 128, .max_geometries = 8,
+		.max_primitives = 1024, .vertex_formats = UINT64_MAX, .max_as_bytes = 16384};
+	buffer.u.kosm = (struct wm_kosm_obj){.size = 65536, .gpu_address = 0x10000, .subkind = WK_BUFFER};
+	struct wm_kosm_cb cb = {0};
+	struct wm_kosm_enc e = {.cb = &cb};
+	struct pvg_rt_geometry desc = {.vertices = 3, .format = PVG_RT_R32G32B32_FLOAT, .stride = 12, .input = 0x3000};
+	struct pvg_rt_command cmd = {.dst = 0x10000, .dst_buffer = 1, .scratch = 0x20000,
+		.inputs = {.flags = 3, .count = 1, .geometries = &desc}};
+	struct pvg_rt_sizes sizes;
+	assert(!RuxnKosmQueryAs2(&cmd.inputs, &sizes));
+	page.dp.caps.features2 = KOSM_FEATURE2_RT_V2;
+	assert(RuxnKosmQueryAs2(&cmd.inputs, &sizes) && sizes.result == 4096 && sizes.build == 1280 && !sizes.update);
+	wm_rt_encode(&e, &cmd);
+	assert(cb.has_as && !cb.failed && creates == 1 && queries == 1 && dispatches == 1);
+	struct kosm_s_build_as2 *b = (void *)(records + words - KOSM_WORDS(*b));
+	assert(kosm_hdr_op(b->hdr) == KOSM_OP_S_BUILD_AS2 && !b->src && b->dst && b->geometries.region == 12);
+	assert(kosm_u64_get(geometry[0].input) == 0x3000 && kosm_u64_get(b->scratch) == 0x20000);
+	uint32_t blas = b->dst;
+	cmd.src_buffer = 1;
+	cmd.src = cmd.dst;
+	cmd.inputs.flags |= PVG_RT_PERFORM_UPDATE;
+	desc.input += 256;
+	wm_rt_encode(&e, &cmd);
+	b = (void *)(records + words - KOSM_WORDS(*b));
+	assert(kosm_hdr_arg(b->hdr) == KOSM_AS2_UPDATE && b->src == blas && b->dst == blas);
+	assert(!kosm_u64_get(b->scratch_bytes) && queries == 1 && creates == 1);
+	cmd.dst += 0x1000;
+	cmd.inputs = (struct pvg_rt_inputs){.top = 1, .count = 4, .flags = 3, .instances = 0x30000};
+	wm_rt_encode(&e, &cmd);
+	b = (void *)(records + words - KOSM_WORDS(*b));
+	assert(!b->geometries.region && b->type == KOSM_AS2_TOP && kosm_u64_get(b->instances) == 0x20000);
+	assert(kosm_u64_get(b->scratch) == 0x20200 && creates == 2 && queries == 2);
+	cmd.operation = PVG_RT_COMPACTED_SIZE;
+	cmd.dst = 0x40000;
+	uint32_t pos = words;
+	wm_rt_encode(&e, &cmd);
+	struct kosm_s_write_as_size *size = (void *)(records + pos);
+	assert(kosm_hdr_op(size->hdr) == KOSM_OP_S_WRITE_AS_SIZE && size->id == blas);
+	cmd.operation = PVG_RT_COMPACT;
+	cmd.dst = 0x1f800;
+	wm_rt_encode(&e, &cmd);
+	struct kosm_s_copy_as *c = (void *)(records + words - KOSM_WORDS(*c));
+	assert(kosm_hdr_arg(c->hdr) == KOSM_AS2_COMPACT && c->src == blas && c->src != c->dst);
+	assert(wm_rt_lookup(1, cmd.dst)->size == 2048);
+	cmd.operation = PVG_RT_CLONE;
+	cmd.src = cmd.dst;
+	cmd.dst = 0x13000;
+	wm_rt_encode(&e, &cmd);
+	assert(!cb.failed && barriers >= 9 && creates == 4 && cb.as_geometries == 3);
+	wm_rt_free_buffer(&buffer.u.kosm, 10);
+	assert(destroys == creates && !wm_rt_lookup(1, cmd.src));
+	puts("RT v2 query/cache, build/refit, TLAS, postbuild, compact, clone and retirement passed");
+	return 0;
+}

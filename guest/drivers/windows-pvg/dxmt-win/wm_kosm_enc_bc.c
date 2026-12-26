@@ -3,6 +3,7 @@
 // Kosmodrom blit and compute encoder command translation for winemetal.dll (Protocol 1.10).
 
 #include "wm_kosm_enc_priv.h"
+#include "wm_kosm_rt.h"
 
 static void flush_compute_table(struct wm_kosm_enc *e)
 {
@@ -492,6 +493,9 @@ static void handle_compute_cmd(struct wm_kosm_enc *e, const struct wmtcmd_base *
 	struct wm_kosm_cb *cb = e->cb;
 
 	switch (cmd->type) {
+	case PVG_RT_COMMAND:
+		wm_rt_encode(e, (const void *)cmd);
+		break;
 	case WMTComputeCommandNop:
 		break;
 	case WMTComputeCommandUseResource: {
