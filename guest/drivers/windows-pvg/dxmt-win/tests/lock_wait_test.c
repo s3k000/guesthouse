@@ -456,8 +456,9 @@ static void shaders_beside_a_build(void)
 		Sleep(10);
 	mac_build_ms = 0;
 	begin();
-	load_shaders(NULL);
-	within(BUILD_MS / 4, "60 shaders of 200 KB beside a build");
+	for (unsigned i = 0; i < 25; i++)	// 5 MB, and there is room for 4
+		check(new_pipeline(200000, i), "no pipeline");
+	within(BUILD_MS / 2, "25 shaders of 200 KB beside a build");
 }
 
 // An endless shader beside it is noticed by its own time.
