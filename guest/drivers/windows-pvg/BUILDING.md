@@ -190,11 +190,20 @@ pipeline additions. An explicit default association wins over an implicit
 default. A pipeline can omit the global root when the selected shaders
 have all required resources in their local roots.
 
-The compiler bounds query
-traversal and source shader loops at 4096 steps and limits the number
-of shader clones in a linked kernel.
-A declared depth of 31 can therefore work for a simple recursive ray and
-exceed the compiler limit for a pipeline with many possible callees.
+The driver compiles a separate kernel for each distinct global root layout.
+The compute root signature selects the kernel when a command list binds
+the ray pipeline or changes the root. Shader records remain on the GPU.
+A null scene produces misses for both inline queries and traced rays.
+
+The experimental implementation accepts up to 4096 libraries and 4096
+exports. Each kernel can expand up to 16384 shader bodies and 1048576
+source instructions. The compiler reports which limit it exceeded. A
+declared depth of 31 can work for a simple recursive ray and exceed the
+compiler limit with many possible callees. Callable depth is bounded
+separately at 31. Traversal and individual source loops stop after 4096
+steps. Nested loops have a further budget of 65536 header visits per
+invocation. Programs that rely on larger bounds may return incomplete
+results.
 
 ## Check Direct3D 12 attachments
 
