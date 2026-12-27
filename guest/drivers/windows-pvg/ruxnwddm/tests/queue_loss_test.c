@@ -99,6 +99,8 @@ static _Atomic unsigned handed_over, done_work, signals_failing, events_failing;
 static _Atomic DWORD fence_takes;	// to read it, for a thread of the driver's own
 static struct { ID3D12Fence *fence; UINT64 value; unsigned after; } inner_signals[256];
 static unsigned inner_count;
+static _Atomic BOOL gives_up;		// the inner queue, while it encodes
+static _Atomic BOOL gpu_is_lost;
 
 static void gpu_run(void)
 {
@@ -155,6 +157,8 @@ void ID3D12CommandQueue_ExecuteCommandLists(ID3D12CommandQueue *q, UINT n, ID3D1
 {
 	(void)q, (void)n, (void)lists;
 	handed_over++;
+	if (gives_up)
+		gpu_is_lost = TRUE;
 }
 
 static void gpu_finish(void)
@@ -172,7 +176,7 @@ static pthread_mutex_t kernel_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic UINT64 kernel_fences[64], app_fence;
 static _Atomic unsigned kernel_fence_count, faults, told, wrong_thread;
 static _Atomic DWORD error_takes, back_again;
-static _Atomic BOOL app_removed, raises = TRUE, os_removed, background_fails;
+static _Atomic BOOL app_removed, raises = TRUE, os_removed, background_fails, background_sleeps;
 static HANDLE app_event;
 
 static void kernel_run(struct context *c)
@@ -273,6 +277,8 @@ static HRESULT queue_background(D3D12DDI_HRTDEVICE d, void (*run)(void *), void 
 	(void)d, (void)cancel;
 	if (background_fails)
 		return E_FAIL;
+	if (background_sleeps)	// what Windows does on this driver: takes it and never runs it
+		return S_OK;
 	background.run = run;
 	background.arg = arg;
 	pthread_create(&t, NULL, background_main, NULL);
@@ -281,7 +287,6 @@ static HRESULT queue_background(D3D12DDI_HRTDEVICE d, void (*run)(void *), void 
 }
 
 BOOL umd12_async_on = TRUE;
-static _Atomic BOOL gpu_is_lost;
 
 BOOL umd12_inner_gpu_lost(UMD12_DEVICE *dev)
 {
@@ -372,6 +377,20 @@ static BOOL program_waits(void)
 	BOOL woke = WaitForSingleObject(app_event, 20000) == WAIT_OBJECT_0;
 	destroy();
 	return woke && app_fence == ~0ull && told == 1 && !left;
+}
+
+// The inner queue gives the device up within the call, as for a ray tracing
+// kernel that cannot be made. The call itself must tell: the program may do
+// nothing after it but wait.
+static BOOL gives_up_in_the_call(void)
+{
+	background_sleeps = TRUE;
+	gives_up = TRUE;
+	create();
+	execute();
+	BOOL at_once = told == 1;
+	app_signal(1);
+	return at_once && WaitForSingleObject(app_event, 5000) == WAIT_OBJECT_0 && app_fence == ~0ull && told == 1;
 }
 
 static BOOL drain_mode(void)
@@ -504,6 +523,7 @@ int main(void)
 	static const struct { const char *name; BOOL (*run)(void); } cases[] = {
 		{ "work that ends", finished_work },
 		{ "endless, the program only waits", program_waits },
+		{ "given up within the call, the program only waits", gives_up_in_the_call },
 		{ "endless, every submit drains", drain_mode },
 		{ "endless, the queue goes before the report", goes_before_the_report },
 		{ "endless, Windows leaves the driver's fence alone", fence_stays_down },

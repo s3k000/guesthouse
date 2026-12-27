@@ -53,6 +53,11 @@ if len(sys.argv) > 3:
         cut(code, '  ComputeEncoderData *\n  ExpansionPass(', "  // Once the draws' render pass") +
         cut(code, '  void\n  ExecuteIndirectExpanded(', '    WMTPrimitiveType primitive_type;', '  }\n'))
     (out / 'ray-queue.inc').write_text(cut(source['d3d12_command_queue.cpp'], '  struct CommittingScope {', '#include "d3d12_command_queue_rays.inc"'))
+    code = cut(source['d3d12_command_queue.cpp'], '  void STDMETHODCALLTYPE\n  ExecuteCommandLists(', '  void STDMETHODCALLTYPE SetMarker(')
+    for first, after in (('Clear', 'Render'), ('Render', 'Blit'), ('Resolve', 'OcclusionQueryResolve')):
+        code = code.replace(cut(code, '        case EncoderType::%s: {' % first, '        case EncoderType::%s: {' % after), '')
+    code = code.replace(cut(code, '        case EncoderType::OcclusionQueryResolve: {', '        }\n        current = current->next;'), '        default: abort();\n')
+    (out / 'ray-execute.inc').write_text(code)
     (out / 'ray-list.ll').write_text(helper('dxmt_ray_ask', ('i64', 'i32'), 'run_ray_ask') +
                                      helper('dxmt_indirect_expand', ('i32',) * 5, 'run_expand'))
     subprocess.run(cxx + ['-std=c++20', '-Wno-unused-parameter', '-Wno-unused-variable', '-Wno-extern-c-compat', '-I', out, '-I', dxmt / 'd3d12', '-I', dxmt / 'winemetal',

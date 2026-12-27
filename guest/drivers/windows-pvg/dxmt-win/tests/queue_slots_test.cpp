@@ -12,9 +12,6 @@
 #include <mutex>
 #include <thread>
 #include <vector>
-#ifndef __cpp_lib_atomic_wait
-#error needs std::atomic::wait
-#endif
 
 static std::atomic<int> failed;
 #define CHECK(x) ((x) ? (void)0 : (void)(failed++ < 5 && printf("FAIL line %d: %s\n", __LINE__, #x)))

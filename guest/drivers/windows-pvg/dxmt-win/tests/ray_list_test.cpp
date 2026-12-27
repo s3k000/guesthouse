@@ -15,6 +15,7 @@ inline WMTResourceOptions operator|(WMTResourceOptions a, WMTResourceOptions b) 
 #include "airconv_public.h"
 #include "d3d12_gpu_heap.hpp"
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <chrono>
 #include <cstdio>
@@ -56,7 +57,7 @@ constexpr size_t kDrawHeapBytes = 0x40000; // d3d12_command_list_gs_compute.inc
 constexpr uint64_t kRootQwords = 3, kLockTable = 2;
 static uint32_t tables[8][8]; // shader records
 static std::vector<Event> ran;
-static bool gaveUp;
+static unsigned gaveUp, afterwards; // how often, and command buffers since
 static unsigned handed;
 
 static void
@@ -104,6 +105,8 @@ struct EncoderState {
   }
 };
 
+static std::atomic_uint64_t *places; // the queue's, counted down when one is free
+
 struct Commands {
   std::vector<std::function<void(EncoderState &)>> list; // an empty one begins an encoder
   bool committed = false, done = false;
@@ -112,6 +115,7 @@ struct Commands {
     if (done || !committed)
       return;
     done = true;
+    --*places;
     EncoderState state;
     for (auto &c : list)
       if (c)
@@ -187,16 +191,32 @@ struct ComputeCommandEncoder {
       }
   }
 };
+// Copies: one command that writes a table.
+struct BlitCommandEncoder {
+  std::shared_ptr<Commands> to;
+  void waitForFence(const Fence &) {}
+  void updateFence(const Fence &) {}
+  void endEncoding() {}
+  template <typename T> void
+  encodeCommands(const T *head) {
+    to->list.push_back([what = head->what](EncoderState &) { write_table(what); });
+  }
+};
 struct CommandBuffer {
   std::shared_ptr<Commands> commands;
+  BlitCommandEncoder blitCommandEncoder() { return {commands}; }
   ComputeCommandEncoder
   computeCommandEncoder(bool) {
     commands->list.push_back(nullptr);
     return {commands, std::make_shared<bool>(true)};
   }
   void
-  commit() {
+  commit() { // winemetal hands nothing over any more once the device is given up
     commands->committed = true;
+    commands->done = gaveUp;
+    afterwards += gaveUp;
+    if (gaveUp)
+      --*places; // counted up right after this
     pending.push_back(commands);
     ++handed;
   }
@@ -216,7 +236,7 @@ inline Object MakeAutoreleasePool() { return {}; }
 
 extern "C" void
 RuxnKosmGiveUp(const char *) {
-  gaveUp = true;
+  ++gaveUp;
 }
 
 namespace dxmt {
@@ -302,8 +322,12 @@ struct StateObject : MTLD3D12StateObject {
   ID3D12RootSignature *ImplicitRoot() override { return nullptr; }
 };
 
-struct CopyEncoderData : EncoderData {
+struct wmtcmd_blit_what {
+  wmtcmd_base head;
   uint32_t what;
+};
+struct BlitEncoderData : EncoderData {
+  wmtcmd_blit_what cmd_head;
 };
 
 // The driver's own heap, in its real blocks. What nobody wrote is 0x55.
@@ -317,7 +341,7 @@ struct Allocator : GrowingGPUHeap<uint64_t, Allocator> {
     return true;
   }
   std::deque<ComputeEncoderData> passes;
-  std::deque<CopyEncoderData> copies;
+  std::deque<BlitEncoderData> copies;
   std::deque<std::vector<uint64_t>> arena;
   EncoderData *first = nullptr, *encoder_last = nullptr, *encoder_current = nullptr;
   std::vector<const uint32_t *> foreign;
@@ -403,7 +427,7 @@ struct List {
   Copy(uint32_t what) {
     auto &e = allocator.copies.emplace_back();
     e.type = EncoderType::Blit;
-    e.what = what;
+    e.cmd_head.what = what;
     allocator.append(&e);
     list_current_encoder_type_ = EncoderType::Blit;
     ray_sequence_ = false;
@@ -412,6 +436,14 @@ struct List {
 #include "d3d12_command_list_rays.inc"
 #include "ray-list.inc"
 };
+
+struct ID3D12CommandList {};
+struct MTLD3D12GraphicsCommandList : ID3D12CommandList {
+  EncoderData *entry;
+  uint32_t visibility_result_count = 1;
+};
+inline void PvgVisibilityBufferNext() {}
+template <typename... T> static bool CollectPassResources(T &&...) { return false; }
 
 constexpr auto kCommandQueueSize = 32u;
 class MTLD3D12CommandQueueImpl {
@@ -426,39 +458,32 @@ public:
   };
   std::array<InflightCommandBuffer, kCommandQueueSize> inflight_cmdbuf_pool_;
   dxmt::mutex mutex_commit_;
+  int table_walks_ = 0;
 
 #include "ray-queue.inc"
 #include "d3d12_command_queue_rays.inc"
 
-  explicit MTLD3D12CommandQueueImpl(MTLD3D12Device *d) : device_(d) {}
+  explicit MTLD3D12CommandQueueImpl(MTLD3D12Device *d) : device_(d) { places = &inflight_cmdbuf_count_; }
 
+  // As the lists of a program's one call.
   void
-  Execute(EncoderData *current) {
-    auto scope = StartCommitting();
-    WMT::Reference<WMT::Buffer> visibility_buffer{{9}};
-    for (; current; current = current->next) {
-      auto &cmdbuf = scope.inflight->cmdbuf;
-      if (current->type == EncoderType::Blit) {
-        cmdbuf.commands->list.push_back([what = static_cast<CopyEncoderData *>(current)->what](EncoderState &) { write_table(what); });
-        continue;
-      }
-      auto *data = static_cast<ComputeEncoderData *>(current);
-      if (data->rays) {
-        EncodeRays(scope, *data, visibility_buffer);
-        continue;
-      }
-      auto encoder = cmdbuf.computeCommandEncoder(false);
-      encoder.encodeCommands(&data->cmd_head);
-      encoder.endEncoding();
+  Execute(std::vector<EncoderData *> lists) {
+    std::deque<MTLD3D12GraphicsCommandList> all;
+    std::vector<ID3D12CommandList *> pointers;
+    for (auto *entry : lists) {
+      all.push_back({{}, entry});
+      pointers.push_back(&all.back());
     }
+    ExecuteCommandLists(UINT(pointers.size()), pointers.data());
   }
+#include "ray-execute.inc"
   void
   Finish() {
     while (!pending.empty()) {
       pending.front()->run();
       pending.pop_front();
     }
-    inflight_cmdbuf_count_ = 0; // DXMT's waiting thread counts them down
+    CHECK(!inflight_cmdbuf_count_);
   }
 };
 } // namespace dxmt
@@ -614,7 +639,7 @@ main() {
       ran.clear();
       handed = 0;
       MTLD3D12CommandQueueImpl queue(&device);
-      queue.Execute(p.list.allocator.first);
+      queue.Execute({p.list.allocator.first});
       queue.Finish();
       CHECK(ran == expected && !gaveUp);
       launches += ran.size();
@@ -643,10 +668,13 @@ main() {
     for (uint32_t i = 0; i < 8; ++i)
       tables[i][0] = i % 5;
     ran.clear();
-    gaveUp = false;
+    gaveUp = afterwards = 0;
+    // Three lists in one call. Nothing more is encoded once the device is given
+    // up: one command buffer is open then, and it is said once.
     MTLD3D12CommandQueueImpl queue(&broken);
-    queue.Execute(p.list.allocator.first);
+    queue.Execute({p.list.allocator.first, p.list.allocator.first, p.list.allocator.first});
     queue.Finish();
+    CHECK(gaveUp <= 1 && afterwards == gaveUp);
     lost += gaveUp;
     for (auto &e : ran)
       CHECK(e.kernel != 2);

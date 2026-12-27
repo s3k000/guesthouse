@@ -46,11 +46,11 @@ BOOL umd12_report_loss(UMD12_DEVICE *dev)
 	return TRUE;
 }
 
-// At the end of a DDI call that waited. Costs nothing on a sound device.
+// At the end of a DDI call that waited or handed work over: the loss may have
+// come within it, and the program may do nothing after it but wait.
 void umd12_tell_removed(UMD12_DEVICE *dev)
 {
-	if (dev && umd12_is_removed(dev))
-		umd12_report_loss(dev);
+	umd12_report_loss(dev);
 }
 
 static void APIENTRY loss_work(void *context)

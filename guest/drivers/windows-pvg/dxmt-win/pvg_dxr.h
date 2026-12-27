@@ -86,6 +86,7 @@ WINEMETAL_API bool RuxnDXRLibraryFacts(const void *, uint32_t, void *, bool (*)(
 // The device's work cannot go on as the program wants it: nothing more is handed
 // over, and the driver reports the device removed.
 WINEMETAL_API void RuxnKosmGiveUp(const char *why);
+WINEMETAL_API bool RuxnKosmGpuLost(void);
 WINEMETAL_API bool RuxnKosmQueryAs2(const struct pvg_rt_inputs *, struct pvg_rt_sizes *);
 #ifdef __cplusplus
 }
