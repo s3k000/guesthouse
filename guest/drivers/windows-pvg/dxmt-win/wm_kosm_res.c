@@ -133,6 +133,12 @@ static uint32_t tex_slices_of(const struct WMTTextureInfo *info)
 	}
 }
 
+// The same for other files: the slices the Mac made the texture with.
+uint32_t wm_kosm_tex_slices(const struct WMTTextureInfo *info)
+{
+	return tex_slices_of(info);
+}
+
 #include "wm_kosm_heaps.inc"
 
 static bool send_create_texture(uint32_t id, const struct WMTTextureInfo *info,

@@ -1,0 +1,334 @@
+diff --git a/src/airconv/nt/dxbc_converter_base.cpp b/src/airconv/nt/dxbc_converter_base.cpp
+index 92fac20..c8534c4 100644
+--- a/src/airconv/nt/dxbc_converter_base.cpp
++++ b/src/airconv/nt/dxbc_converter_base.cpp
+@@ -2458,8 +2458,9 @@ Converter::operator()(const InstAtomicBinOp &atomic) {
+
+   if (Tex) {
+     llvm::Value *Address = nullptr;
+     llvm::Value *ArrayIndex = nullptr;
++    llvm::Value *Inside = nullptr;
+     llvm::Value *OOB = nullptr;
+
+     switch (Tex->Logical) {
+     case Texture::texture_buffer:
+@@ -2482,18 +2483,24 @@ Converter::operator()(const InstAtomicBinOp &atomic) {
+     case Texture::texture2d_array:
+       Address = LoadOperand(atomic.dst_address, kMaskVecXY);
+       ArrayIndex = LoadOperand(atomic.dst_address, kMaskComponentZ);
+       break;
+-    case Texture::texture3d:
+-      Address = VolumeViewAddress(LoadOperand(atomic.dst_address, kMaskVecXYZ), Tex->Metadata);
++    case Texture::texture3d: {
++      Address = LoadOperand(atomic.dst_address, kMaskVecXYZ);
++      auto Found = volumeViewFind(ir, Tex->Metadata, ir.CreateExtractElement(Address, 2ull));
++      Inside = Found.first;
++      Address = ir.CreateInsertElement(Address, Found.second, 2ull);
+       break;
++    }
+     default:
+       return;
+     }
+     if (OOB)
+       Address = ir.CreateSelect(OOB, llvm::ConstantInt::getAllOnesValue(Address->getType()), Address);
+-    auto Value =
+-        air.CreateAtomicRMW(Tex->Texture, Tex->Handle, Op, Address, LoadOperand(atomic.src, kMaskAll), ArrayIndex);
++    auto Operand = LoadOperand(atomic.src, kMaskAll);
++    auto Value = onlyInView(ir, Inside, [&] {
++      return air.CreateAtomicRMW(Tex->Texture, Tex->Handle, Op, Address, Operand, ArrayIndex);
++    });
+     StoreOperand(atomic.dst_original, Value);
+     return;
+   }
+ }
+@@ -2520,8 +2527,9 @@ Converter::operator()(const InstAtomicImmCmpExchange &atomic) {
+
+   if (Tex) {
+     llvm::Value *Address = nullptr;
+     llvm::Value *ArrayIndex = nullptr;
++    llvm::Value *Inside = nullptr;
+
+     switch (Tex->Logical) {
+     case Texture::texture_buffer:
+       Address = LoadOperand(atomic.dst_address, kMaskComponentX);
+@@ -2542,18 +2550,22 @@ Converter::operator()(const InstAtomicImmCmpExchange &atomic) {
+     case Texture::texture2d_array:
+       Address = LoadOperand(atomic.dst_address, kMaskVecXY);
+       ArrayIndex = LoadOperand(atomic.dst_address, kMaskComponentZ);
+       break;
+-    case Texture::texture3d:
+-      Address = VolumeViewAddress(LoadOperand(atomic.dst_address, kMaskVecXYZ), Tex->Metadata);
++    case Texture::texture3d: {
++      Address = LoadOperand(atomic.dst_address, kMaskVecXYZ);
++      auto Found = volumeViewFind(ir, Tex->Metadata, ir.CreateExtractElement(Address, 2ull));
++      Inside = Found.first;
++      Address = ir.CreateInsertElement(Address, Found.second, 2ull);
+       break;
++    }
+     default:
+       return;
+     }
+-    auto [Value, Flag_DISCARDED] = air.CreateAtomicCmpXchg(
+-        Tex->Texture, Tex->Handle, Address, LoadOperand(atomic.src0, kMaskAll), LoadOperand(atomic.src1, kMaskAll),
+-        ArrayIndex
+-    );
++    auto Compared = LoadOperand(atomic.src0, kMaskAll), Operand = LoadOperand(atomic.src1, kMaskAll);
++    auto Value = onlyInView(ir, Inside, [&] {
++      return air.CreateAtomicCmpXchg(Tex->Texture, Tex->Handle, Address, Compared, Operand, ArrayIndex).first;
++    });
+     StoreOperand(atomic.dst, Value);
+     return;
+   }
+ }
+diff --git a/src/airconv/nt/dxil_atomic64.cpp b/src/airconv/nt/dxil_atomic64.cpp
+index 9d613ca..c019fdd 100644
+--- a/src/airconv/nt/dxil_atomic64.cpp
++++ b/src/airconv/nt/dxil_atomic64.cpp
+@@ -34,8 +34,9 @@
+
+ #include "dxil_atomic64.hpp"
+ #include "dxil_constants.hpp"
+ #include "dxil_converter_base.hpp"
++#include "volume_view.hpp"
+ #include "../dxbc_converter.hpp"
+
+ #include "llvm/IR/Constants.h"
+
+@@ -349,11 +350,10 @@ Converter::EmitAtomic64(const CallInst &Call, bool CompareExchange) {
+     if (!V)
+       return V.takeError();
+     C[i] = *V;
+   }
+-  auto Address = BuildRwAddress(
+-      Descriptor->ResourceKindLogical, C[0], C[1], UavSlice(*Descriptor, C[2]), ir.getInt32(0), 0, 0, 0
+-  );
++  auto Found = FindUavSlice(*Descriptor, C[2]);
++  auto Address = BuildRwAddress(Descriptor->ResourceKindLogical, C[0], C[1], Found.second, ir.getInt32(0), 0, 0, 0);
+   if (!Address)
+     return Address.takeError();
+   auto [Position, Slice, Unused] = *Address;
+   if (Descriptor->ResourceKindLogical == Texture::texture_buffer) {
+@@ -363,10 +363,13 @@ Converter::EmitAtomic64(const CallInst &Call, bool CompareExchange) {
+   }
+   auto Tex = MakeTexture(*Descriptor);
+   Tex.sample_type = Texture::sample_ulong; // the 64-bit texels of an RG32Uint texture
+   if (Native) {
+-    air.CreateAtomicMinMax64(Tex, Descriptor->ResourceHandle, *Op == AtomicRMWInst::UMax, Position, Slice, *Val);
+-    return Undef;
++    auto *At = Position, *Layer = Slice;
++    return llvm::air::onlyInView(ir, Found.first, [&]() -> Value * {
++      air.CreateAtomicMinMax64(Tex, Descriptor->ResourceHandle, *Op == AtomicRMWInst::UMax, At, Layer, *Val);
++      return Undef;
++    });
+   }
+   auto *Locks = ctx.binding.GetAtomic64Locks(air);
+   if (!Locks)
+     return unsupported("dxil: 64-bit atomics need the atomic lock table (root signature binding)");
+@@ -379,17 +382,20 @@ Converter::EmitAtomic64(const CallInst &Call, bool CompareExchange) {
+   if (Slice)
+     Key = ir.CreateXor(ir.CreateMul(Key, ir.getInt32(0x01000193)), Slice);
+   auto *Lock = ir.CreateGEP(ir.getInt32Ty(), Locks, {LockIndex64(Key, dxbc::kAtomic64LockCount)});
+   bool Coherent = SupportsMemoryCoherency();
+-  return WithLock64(Lock, llvm::air::MemFlags(unsigned(llvm::air::MemFlags::Device) | unsigned(llvm::air::MemFlags::Texture)),
+-                    llvm::air::ThreadScope::Device, [&]() -> Value * {
++  auto Exchange = [&]() -> Value * {
+     auto [Texel, Residency] =
+         air.CreateRead(Tex, Descriptor->ResourceHandle, Position, Slice, nullptr, ir.getInt32(0), Coherent);
+     auto *Old = ir.CreateExtractElement(Texel, (uint64_t)0);
+     auto *New = ApplyAtomic64(Op, Old, *Val, Cmp);
+     auto *NewVec = ir.CreateInsertElement(Constant::getNullValue(Texel->getType()), New, (uint64_t)0);
+     air.CreateWrite(Tex, Descriptor->ResourceHandle, Position, Slice, nullptr, ir.getInt32(0), NewVec, Coherent);
+     return Old;
++  };
++  return llvm::air::onlyInView(ir, Found.first, [&] {
++    return WithLock64(Lock, llvm::air::MemFlags(unsigned(llvm::air::MemFlags::Device) | unsigned(llvm::air::MemFlags::Texture)),
++                      llvm::air::ThreadScope::Device, Exchange);
+   });
+ }
+
+ llvm::Expected<Value *>
+diff --git a/src/airconv/nt/dxil_converter_base.cpp b/src/airconv/nt/dxil_converter_base.cpp
+index 9095bdc..6d131eb 100644
+--- a/src/airconv/nt/dxil_converter_base.cpp
++++ b/src/airconv/nt/dxil_converter_base.cpp
+@@ -935,16 +935,24 @@ Converter::BuildRwAddress(
+   }
+   return std::make_tuple(Position, ArraySlice, SampleIndex);
+ }
+
+-// The third coordinate for BuildRwAddress, of an access through a UAV.
++// The third coordinate for BuildRwAddress, of a read or write through a UAV.
+ llvm::Value *
+ Converter::UavSlice(const dxmt::dxbc::TextureDescirptor &Descriptor, llvm::Value *C2) {
+   if (Descriptor.ResourceKindLogical != Texture::texture3d)
+     return C2;
+   return llvm::air::volumeViewSlice(ir, Descriptor.Metadata, C2);
+ }
+
++// The same for atomics (llvm::air::onlyInView), with whether the view has it.
++std::pair<llvm::Value *, llvm::Value *>
++Converter::FindUavSlice(const dxmt::dxbc::TextureDescirptor &Descriptor, llvm::Value *C2) {
++  if (Descriptor.ResourceKindLogical != Texture::texture3d)
++    return {nullptr, C2};
++  return llvm::air::volumeViewFind(ir, Descriptor.Metadata, C2);
++}
++
+ llvm::Expected<llvm::Value *>
+ Converter::TranslateCall(llvm::CallInst &Call) {
+   auto *Callee = Call.getCalledFunction();
+   if (!Callee)
+@@ -1578,9 +1586,14 @@ Converter::EmitTextureLoad(CallInst &Call) {
+   int32_t O0 = tryGetI32(Call.getArgOperand(6));
+   int32_t O1 = tryGetI32(Call.getArgOperand(7));
+   int32_t O2 = tryGetI32(Call.getArgOperand(8));
+
+-  auto *Slice2 = Handle->resource_class == ResourceClass::UAV ? UavSlice(*Descriptor, *C2) : *C2;
++  auto *Slice2 = *C2;
++  if (Handle->resource_class == ResourceClass::UAV) {
++    // The offset counts before the view's bounds do.
++    Slice2 = UavSlice(*Descriptor, AddOffsetIfNeeded(*C2, O2));
++    O2 = 0;
++  }
+   auto Address = BuildRwAddress(Descriptor->ResourceKindLogical, *C0, *C1, Slice2, *MipOrSampleIndex, O0, O1, O2);
+   if (!Address)
+     return Address.takeError();
+
+@@ -2702,11 +2715,10 @@ Converter::EmitAtomicRMW(const CallInst &Call) {
+   auto Z = Get(Call.getArgOperand(5));
+   if (!Z)
+     return Z.takeError();
+
+-  auto Address = BuildRwAddress(
+-      Texture->ResourceKindLogical, *X, *Y, UavSlice(*Texture, *Z), ir.getInt32(0), 0, 0, 0
+-  );
++  auto Found = FindUavSlice(*Texture, *Z);
++  auto Address = BuildRwAddress(Texture->ResourceKindLogical, *X, *Y, Found.second, ir.getInt32(0), 0, 0, 0);
+   if (!Address)
+     return Address.takeError();
+   auto [Position, Slice, Unused] = *Address;
+   if (Texture->ResourceKindLogical == Texture::texture_buffer) {
+@@ -2715,9 +2727,12 @@ Converter::EmitAtomicRMW(const CallInst &Call) {
+     Position = ir.CreateSelect(OOB, llvm::ConstantInt::getAllOnesValue(Position->getType()), Position);
+   }
+   auto *TyVector = FixedVectorType::get(GetTextureSampleType(Texture->SampleType), 4);
+   auto *Value = ir.CreateInsertElement(PoisonValue::get(TyVector), *NewValue, 0ull);
+-  auto Result = air.CreateAtomicRMW(MakeTexture(*Texture), Texture->ResourceHandle, BinOp, Position, Value, Slice);
++  auto *At = Position, *Layer = Slice;
++  auto Result = llvm::air::onlyInView(ir, Found.first, [&] {
++    return air.CreateAtomicRMW(MakeTexture(*Texture), Texture->ResourceHandle, BinOp, At, Value, Layer);
++  });
+   if (!Result)
+     return unsupported("dxil: atomic operation failed");
+   return ir.CreateExtractElement(Result, 0ull);
+ }
+@@ -2771,11 +2786,10 @@ Converter::EmitAtomicCmpXchg(const CallInst &Call) {
+   auto Z = Get(Call.getArgOperand(4));
+   if (!Z)
+     return Z.takeError();
+
+-  auto Address = BuildRwAddress(
+-      Texture->ResourceKindLogical, *X, *Y, UavSlice(*Texture, *Z), ir.getInt32(0), 0, 0, 0
+-  );
++  auto Found = FindUavSlice(*Texture, *Z);
++  auto Address = BuildRwAddress(Texture->ResourceKindLogical, *X, *Y, Found.second, ir.getInt32(0), 0, 0, 0);
+   if (!Address)
+     return Address.takeError();
+   auto [Position, Slice, Unused] = *Address;
+   if (Texture->ResourceKindLogical == Texture::texture_buffer) {
+@@ -2786,10 +2800,12 @@ Converter::EmitAtomicCmpXchg(const CallInst &Call) {
+   auto *TyElement = GetTextureSampleType(Texture->SampleType);
+   auto *TyVector = FixedVectorType::get(TyElement, 4);
+   auto *Cmp = ir.CreateInsertElement(PoisonValue::get(TyVector), *Compare, 0ull);
+   auto *Value = ir.CreateInsertElement(PoisonValue::get(TyVector), *NewValue, 0ull);
+-  auto [Result, Flag_DISCARDED] =
+-      air.CreateAtomicCmpXchg(MakeTexture(*Texture), Texture->ResourceHandle, Position, Cmp, Value, Slice);
++  auto *At = Position, *Layer = Slice;
++  auto *Result = llvm::air::onlyInView(ir, Found.first, [&] {
++    return air.CreateAtomicCmpXchg(MakeTexture(*Texture), Texture->ResourceHandle, At, Cmp, Value, Layer).first;
++  });
+   if (!Result)
+     return unsupported("dxil: atomic operation failed");
+   return ir.CreateExtractElement(Result, 0ull);
+ }
+diff --git a/src/airconv/nt/dxil_converter_base.hpp b/src/airconv/nt/dxil_converter_base.hpp
+index c917d65..5318a5e 100644
+--- a/src/airconv/nt/dxil_converter_base.hpp
++++ b/src/airconv/nt/dxil_converter_base.hpp
+@@ -84,8 +84,10 @@ private:
+       llvm::air::Texture::ResourceKind LogicalKind, llvm::Value *C0, llvm::Value *C1, llvm::Value *C2,
+       llvm::Value *MipOrSampleIndex, int32_t Off0, int32_t Off1, int32_t Off2
+   );
+   llvm::Value *UavSlice(const dxmt::dxbc::TextureDescirptor &Descriptor, llvm::Value *C2);
++  std::pair<llvm::Value *, llvm::Value *>
++  FindUavSlice(const dxmt::dxbc::TextureDescirptor &Descriptor, llvm::Value *C2);
+   llvm::Type *GetTextureSampleType(llvm::air::Texture::SampleType SampleType);
+   llvm::Value *GetSamplePos(llvm::Value *SampleCount, llvm::Value *Index);
+   llvm::Value *CreateGEPInt32WithBoundCheck(dxbc::BufferDescriptor &Buffer, llvm::Value *Index);
+
+diff --git a/src/airconv/nt/volume_view.hpp b/src/airconv/nt/volume_view.hpp
+index dd0d01f..bb280c1 100644
+--- a/src/airconv/nt/volume_view.hpp
++++ b/src/airconv/nt/volume_view.hpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: LGPL-2.1-or-later
+ #pragma once
++#include "llvm/ADT/STLExtras.h"
+ #include "llvm/IR/IRBuilder.h"
+
+ namespace llvm::air {
+
+@@ -12,14 +13,50 @@ inline Value *
+ volumeViewDepth(IRBuilderBase &B, Value *Metadata) {
+   return B.CreateTrunc(B.CreateLShr(Metadata, 32), B.getInt32Ty());
+ }
+
+-// A slice outside the view must not reach its neighbours in the volume: it
+-// becomes one that no volume has, which reads zero and takes no write.
++// Whether the view has slice z, and which one of the volume it is.
++inline std::pair<Value *, Value *>
++volumeViewFind(IRBuilderBase &B, Value *Metadata, Value *Z) {
++  auto *Inside = B.CreateICmpULT(Z, volumeViewDepth(B, Metadata));
++  return {Inside, B.CreateAdd(Z, B.CreateTrunc(Metadata, B.getInt32Ty()))};
++}
++
++// For reads and writes. A slice outside the view must not reach its neighbours
++// in the volume: it becomes one that no volume has. Metal's language says that
++// such a read is zero and such a write does nothing.
+ inline Value *
+ volumeViewSlice(IRBuilderBase &B, Value *Metadata, Value *Z) {
+-  auto *Inside = B.CreateICmpULT(Z, volumeViewDepth(B, Metadata));
+-  auto *Slice = B.CreateAdd(Z, B.CreateTrunc(Metadata, B.getInt32Ty()));
++  auto [Inside, Slice] = volumeViewFind(B, Metadata, Z);
+   return B.CreateSelect(Inside, Slice, B.getInt32(-1));
+ }
+
++// For atomics, of which it says no such thing: they are left out there, and
++// give zero. Inside: null where there is nothing to ask.
++inline Value *
++onlyInView(IRBuilderBase &B, Value *Inside, function_ref<Value *()> Atomic) {
++  if (!Inside)
++    return Atomic();
++  auto *Function = B.GetInsertBlock()->getParent();
++  auto *Before = B.GetInsertBlock();
++  auto *Block = BasicBlock::Create(B.getContext(), "in_view", Function);
++  auto *After = BasicBlock::Create(B.getContext(), "in_view.end", Function);
++  B.CreateCondBr(Inside, Block, After);
++  B.SetInsertPoint(Block);
++  auto *Old = Atomic();
++  if (!Old)
++    return nullptr;
++  // Memory for the compared value belongs to the function, not to the branch.
++  auto &Entry = Function->getEntryBlock();
++  for (auto &Inst : make_early_inc_range(*Block))
++    if (isa<AllocaInst>(Inst))
++      Inst.moveBefore(&*Entry.getFirstInsertionPt());
++  auto *End = B.GetInsertBlock();
++  B.CreateBr(After);
++  B.SetInsertPoint(After);
++  auto *Result = B.CreatePHI(Old->getType(), 2);
++  Result->addIncoming(Constant::getNullValue(Old->getType()), Before);
++  Result->addIncoming(Old, End);
++  return Result;
++}
++
+ } // namespace llvm::air

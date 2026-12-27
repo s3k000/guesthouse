@@ -94,6 +94,13 @@ static void blit_hazard_sync(struct wm_kosm_enc *e, uint32_t r0, uint32_t w0)
 				     KOSM_MTL_STAGE_BLIT, KOSM_MTL_STAGE_BLIT);
 }
 
+static uint32_t tex_depth(const struct WMTTextureInfo *t, uint32_t level)
+{
+	uint32_t d = t->type == WMTTextureType3D ? t->depth >> level : 1u;
+
+	return d ? d : 1u;
+}
+
 static const struct wmtcmd_base *handle_blit_cmd(struct wm_kosm_enc *e, const struct wmtcmd_base *cmd)
 {
 	struct wm_kosm_cb *cb = e->cb;
@@ -281,31 +288,45 @@ static const struct wmtcmd_base *handle_blit_cmd(struct wm_kosm_enc *e, const st
 	case WMTBlitCommandCopyTexture: {
 		const struct wmtcmd_blit_copy_texture *c = (const void *)cmd;
 		uint32_t sid = 0, did = 0, s_levels = 0, d_levels = 0;
-		struct WMTTextureInfo sinfo;
+		struct WMTTextureInfo sinfo, dinfo;
 		if (!wm_kosm_lookup_tex_meta(c->src, &sid, &s_levels, &sinfo) ||
-		    !wm_kosm_lookup_tex_meta(c->dst, &did, &d_levels, NULL))
+		    !wm_kosm_lookup_tex_meta(c->dst, &did, &d_levels, &dinfo))
+			break;
+		// What Direct3D does not allow, and several samples. The helper would
+		// refuse the record, and with it the context.
+		if (sid == did || sinfo.width != dinfo.width || sinfo.height != dinfo.height ||
+		    sinfo.sample_count > 1 || dinfo.sample_count > 1)
 			break;
 		wm_kosm_cb_note_surface(cb, wm_kosm_tex_surface_token(c->src), false);
 		wm_kosm_cb_note_surface(cb, wm_kosm_tex_surface_token(c->dst), true);
 		blit_hazard_sync(e, (uint32_t)c->src, (uint32_t)c->dst);
 		uint32_t lvls = s_levels < d_levels ? s_levels : d_levels;
+		uint32_t s_slices = wm_kosm_tex_slices(&sinfo), d_slices = wm_kosm_tex_slices(&dinfo);
+		uint32_t slices = s_slices < d_slices ? s_slices : d_slices;
 		if (!lvls)
 			lvls = 1;
+		// Metal's copy of a whole texture. A record holds one slice of one level,
+		// of a volume all the depth slices.
 		for (uint32_t lvl = 0; lvl < lvls; lvl++) {
-			struct kosm_s_copy_texture *cp = wm_kosm_stream_emit_fixed(cb, sizeof(*cp));
-			if (!cp)
-				break;
 			uint32_t w = sinfo.width >> lvl;
 			uint32_t h = sinfo.height >> lvl;
-			cp->hdr = KOSM_HDR(KOSM_OP_S_COPY_TEXTURE, KOSM_WORDS(*cp), 0);
-			cp->src = sid;
-			cp->dst = did;
-			cp->src_level = (uint16_t)lvl;
-			cp->dst_level = (uint16_t)lvl;
-			cp->size[0] = w ? w : 1;
-			cp->size[1] = h ? h : 1;
-			cp->size[2] = 1;
-			e->sub_ops++;
+			uint32_t sd = tex_depth(&sinfo, lvl), dd = tex_depth(&dinfo, lvl);
+			for (uint32_t slice = 0; slice < slices; slice++) {
+				struct kosm_s_copy_texture *cp = wm_kosm_stream_emit_fixed(cb, sizeof(*cp));
+				if (!cp)
+					return cmd;
+				cp->hdr = KOSM_HDR(KOSM_OP_S_COPY_TEXTURE, KOSM_WORDS(*cp), 0);
+				cp->src = sid;
+				cp->dst = did;
+				cp->src_slice = (uint16_t)slice;
+				cp->src_level = (uint16_t)lvl;
+				cp->dst_slice = (uint16_t)slice;
+				cp->dst_level = (uint16_t)lvl;
+				cp->size[0] = w ? w : 1;
+				cp->size[1] = h ? h : 1;
+				cp->size[2] = sd < dd ? sd : dd;
+				e->sub_ops++;
+			}
 		}
 		break;
 	}

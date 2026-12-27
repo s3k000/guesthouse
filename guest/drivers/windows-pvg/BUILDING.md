@@ -366,6 +366,49 @@ rasterizer through the same check. On Windows 11 build 26100 that one doesn't
 pass: it leaves out triangles smaller than a pixel behind a geometry shader and
 doesn't keep the order of ordered views everywhere.
 
+## Check views of some of a volume's depth slices
+
+Metal has no view of part of a volume's planes. The second word of such a
+view's descriptor holds the first slice and their number. The shader adds the
+one and compares with the other, for reads, writes and atomics, and reports the
+number as the depth. A clear goes by the same range. A slice outside the view
+reads 0 and is not written, which Metal's language promises for a coordinate
+outside the texture. It promises nothing for atomics, so the shader leaves
+those out.
+
+The test takes the code for the descriptor and the clear from the patched DXMT,
+converts shaders in DXIL and in SM5 bytecode, and runs all of it on a volume in
+memory. It needs native airconv, no GPU and no Windows.
+
+    python3 dxmt-win/tests/check-volumes.py ROOT OUT
+
+`dxmt_command.metal` has changed with this: a library compiled from an older
+source clears the wrong slices. Direct3D 11 binds the whole depth, as before.
+
+## Copies and volume views in Windows
+
+`slices.exe` copies whole arrays, cubes, volumes and block formats, copies
+between depth and colour, and reads, writes, adds to, exchanges, measures and
+clears some of a volume's depth slices. It compares each byte with what
+Direct3D asks for, so `warp` has to pass, too. The largest texture has 64 texels
+a side and no shader has a loop.
+
+    aarch64-w64-mingw32-clang -std=c11 -O2 -Wall -Wextra -Werror \
+        dxmt-win/tests/slices.c -o slices.exe -ld3d12 -ld3dcompiler -ldxgi -ldxguid
+    slices.exe warp
+    slices.exe system
+
+## Check texture copies between formats
+
+Metal has no copy between a depth format and a colour one. `CopyResource` and
+`CopyTextureRegion` take such a copy through a buffer. The test runs both
+functions of the patched DXMT with its own format table on textures in memory.
+It fails for a blit the Mac's side refuses, and for one between depth and
+colour. It needs the headers of step `airconv_mac`, no GPU and no Windows.
+
+    python3 dxmt-win/tests/check-copies.py ROOT/build/dxmt-win/src \
+        ROOT/.tools/airconv-mac/directx OUT
+
 ## Check typed DXIL and DXBC resource accesses
 
 After building native airconv, compile twelve shaders and disassemble the
