@@ -91,6 +91,27 @@ done:
     '  %hit = extractvalue %Payload %result, 0\n  %a = or i32 %hit, %error'))
 
 
+# 6.6 annotates both global descriptors and local constants. A second
+# library uses an unbounded synthetic heap range alongside the bound ones.
+sm66 = base.replace('!"lib", i32 6, i32 3', '!"lib", i32 6, i32 6')
+sm66 = sm66.replace('%Scene = type', '''%Props = type { i32, i32 }
+declare %dx.types.Handle @dx.op.annotateHandle(i32, %dx.types.Handle, %Props)
+%Scene = type''')
+for dest, kind, size in (('cb', 13, 4), ('out', 4107, 0)):
+    line = next(x for x in sm66.splitlines() if x.startswith('  %' + dest + ' = call'))
+    sm66 = sm66.replace(line, line.replace(' = call', '.orig = call') +
+        f'\n  %{dest} = call %dx.types.Handle @dx.op.annotateHandle(i32 216, '
+        f'%dx.types.Handle %{dest}.orig, %Props {{ i32 {kind}, i32 {size} }})')
+variant('sm66', sm66, 0x60066)
+heap = sm66.replace('define void @Generate()', '''declare %dx.types.Handle @dx.op.createHandleFromHeap(i32, i32, i1, i1)
+define void @Generate()''')
+heap = heap.replace('@dx.op.createHandleForLib.Output(i32 160, %Output %o)',
+    '@dx.op.createHandleFromHeap(i32 218, i32 2, i1 false, i1 false)')
+variant('sm66-heap', heap, 0x60066)
+direct = bytearray((out / 'root.rts').read_bytes())
+struct.pack_into('<I', direct, 44 + 20, 0x400)  # CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED
+(out / 'heap.rts').write_bytes(direct)
+
 # Two names share Callable's layout, while a third name uses the next
 # DWORD in the same shader record. Preserve independent exported IDs.
 aliases = b''.join(words(0, key('Callable'), key(n)) for n in ('Same', 'Shifted'))
