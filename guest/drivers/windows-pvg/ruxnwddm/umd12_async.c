@@ -37,7 +37,8 @@
 // Threads. Marks, the bound and present orders run on the runtime's
 // calling threads; the completer is one thread per queue, made at queue
 // creation, ended at its destruction. The completer calls only the inner
-// fence (GetCompletedValue, SetEventOnCompletion: DXMT's, thread-safe) and
+// fence (GetCompletedValue, SetEventOnCompletion: DXMT's, thread-safe, and
+// without winemetal's lock, which others hold for long) and
 // the runtime's SignalSynchronizationObjectFromCpuCb. That callback is
 // tried once from the completer before any wait is queued; if it fails the
 // queue drains as before. a->issued is written by marks (interlocked) and
@@ -109,7 +110,7 @@
 #define ASYNC_PENDING_WRITES	32
 #define ASYNC_START_MS		8000	// for the completer's first signal
 #define ASYNC_LOOK_MS		500	// how often a wait looks whether the GPU still gets on
-#define ASYNC_STOP_MS		8000
+#define ASYNC_STOP_MS		8000	// then the log says who is waited for
 #define ASYNC_REMOVED_MS	1000	// for Windows to raise the fences of a removed device
 
 BOOL umd12_async_on;
@@ -128,7 +129,9 @@ struct umd12_async {
 	HANDLE done;			// completer: the inner fence reached a value
 	HANDLE room;			// the submitter's wait at the bound
 	HANDLE ready;			// the completer's trial signal done
+	HANDLE ended;			// the completer touches nothing any more
 	HANDLE thread;
+	volatile LONG begun;		// 1: the completer runs, 2: it must not begin
 	volatile LONG stop;
 	volatile LONG trial_ok;
 	const volatile UINT64 *fence_value;	// the kernel's fence as the CPU reads it
@@ -203,9 +206,13 @@ static void release_pending_writes(struct umd12_async *a, UINT64 up_to)
 
 // Signals the kernel fence as far as the inner fence has come, then waits
 // for the next value, a new mark or stop.
-static DWORD WINAPI completer(void *arg)
+static BOOL stopped(struct umd12_async *a)
 {
-	struct umd12_async *a = arg;
+	return InterlockedCompareExchange(&a->stop, 0, 0) != 0;
+}
+
+static void complete(struct umd12_async *a)
+{
 	ID3D12Fence *inner = a->q->internal_fence;
 	HANDLE either[2] = { a->done, a->wake };
 	UINT64 signalled = 0, asked = 0;
@@ -214,21 +221,20 @@ static DWORD WINAPI completer(void *arg)
 
 	InterlockedExchange(&a->trial_ok, SUCCEEDED(kernel_signal(a, 0)));
 	SetEvent(a->ready);
-	if (!a->trial_ok)
-		return 0;
+	if (!InterlockedCompareExchange(&a->trial_ok, 0, 0))
+		return;
 	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 	for (;;) {
 		// Asked before the fence: the queue stops after its drain, so
 		// what is not done then never will be.
-		BOOL stop = InterlockedCompareExchange(&a->stop, 0, 0);
+		BOOL stop = stopped(a);
 		UINT64 issued = (UINT64)InterlockedCompareExchange64(&a->issued, 0, 0);
 		UINT64 done = ID3D12Fence_GetCompletedValue(inner);
 		LARGE_INTEGER before;
 
 		// Release completed write locks before waking dxgkrnl/DWM so DWM
 		// sees writers == 0 immediately when it latches the frame.
-		if (a->pending_write_count)
-			release_pending_writes(a, done);
+		release_pending_writes(a, done);
 		switch (umd12_async_next(done, signalled, issued, lost)) {
 		case UMD12_ASYNC_SIGNAL:
 			if (umd12_stats_on) {
@@ -294,14 +300,40 @@ lost:
 			// The compositor must not wait for writes that never come.
 			release_pending_writes(a, ~0ull);
 			umd12_queue_loss_report(a->q->dev);
-			while (!a->stop)
+			while (!stopped(a))
 				WaitForSingleObject(a->wake, INFINITE);
-			return 0;
+			return;
 		}
 	}
 stop:
 	release_pending_writes(a, ~0ull);
+}
+
+static DWORD WINAPI completer(void *arg)
+{
+	struct umd12_async *a = arg;
+	HANDLE ended = a->ended;
+
+	if (InterlockedCompareExchange(&a->begun, 1, 0))
+		return 0;	// nobody waits for it, and the queue may be gone
+	complete(a);
+	SetEvent(ended);
 	return 0;
+}
+
+// What the completer uses goes only after it. It never waits for long (no lock
+// of winemetal's, no work of the GPU), but a debugger or a busy machine may
+// hold it up, so there is no limit. Its own event ends the wait: under the
+// loader's lock no thread can end. The thread counts too, as the end of the
+// process stops it anywhere.
+static void await_end(struct umd12_async *a)
+{
+	HANDLE either[2] = { a->ended, a->thread };
+
+	if (WaitForMultipleObjects(2, either, FALSE, ASYNC_STOP_MS) != WAIT_TIMEOUT)
+		return;
+	umd_logf("umd12 async: the completer of queue %X does not end; waited for", (ULONG64)(ULONG_PTR)a->q);
+	WaitForMultipleObjects(2, either, FALSE, INFINITE);
 }
 
 static void forget(struct umd12_async *a)
@@ -323,6 +355,8 @@ static void forget(struct umd12_async *a)
 		CloseHandle(a->room);
 	if (a->ready)
 		CloseHandle(a->ready);
+	if (a->ended)
+		CloseHandle(a->ended);
 	umd_free(a);
 }
 
@@ -388,7 +422,8 @@ void umd12_async_queue_start(UMD12_COMMAND_QUEUE *q)
 	a->done = CreateEventW(NULL, FALSE, FALSE, NULL);
 	a->room = CreateEventW(NULL, FALSE, FALSE, NULL);
 	a->ready = CreateEventW(NULL, TRUE, FALSE, NULL);
-	if (FAILED(hr) || !a->fence || !a->wake || !a->done || !a->room || !a->ready ||
+	a->ended = CreateEventW(NULL, TRUE, FALSE, NULL);
+	if (FAILED(hr) || !a->fence || !a->wake || !a->done || !a->room || !a->ready || !a->ended ||
 	    q->internal_value) {
 		umd_logf("umd12 async: no monitored fence for the queue (hr=%x); it drains after every submit",
 			 (ULONG64)(ULONG)hr);
@@ -396,12 +431,17 @@ void umd12_async_queue_start(UMD12_COMMAND_QUEUE *q)
 		return;
 	}
 	a->thread = CreateThread(NULL, 0, completer, a, 0, NULL);
-	if (!a->thread || WaitForSingleObject(a->ready, ASYNC_START_MS) != WAIT_OBJECT_0 || !a->trial_ok) {
+	if (!a->thread || WaitForSingleObject(a->ready, ASYNC_START_MS) != WAIT_OBJECT_0 ||
+	    !InterlockedCompareExchange(&a->trial_ok, 0, 0)) {
 		umd_logf("umd12 async: the completer could not signal the fence; the queue drains after every submit");
 		InterlockedExchange(&a->stop, 1);
 		SetEvent(a->wake);
-		if (a->thread && WaitForSingleObject(a->thread, ASYNC_START_MS) != WAIT_OBJECT_0)
-			return;	// still running: a is left to it
+		if (a->thread) {
+			// Not begun yet: it finds that it must not, and a is left to it.
+			if (!InterlockedCompareExchange(&a->begun, 2, 0))
+				return;
+			await_end(a);
+		}
 		forget(a);
 		return;
 	}
@@ -443,14 +483,11 @@ void umd12_async_queue_stop(UMD12_COMMAND_QUEUE *q)
 	InterlockedExchange(&a->stop, 1);
 	SetEvent(a->wake);
 	q->async = NULL;
+	await_end(a);
 	umd_logf("umd12 async: queue %X ends: %u marks, %u bound waits, %u lost, %u failed signals",
 		 (ULONG64)(ULONG_PTR)q, (ULONG64)a->marks, (ULONG64)a->bound_waits, (ULONG64)a->lost,
 		 (ULONG64)a->signal_failures);
 	umd_surfsync_log_stats("d3d12");
-	if (WaitForSingleObject(a->thread, ASYNC_STOP_MS) != WAIT_OBJECT_0) {
-		umd_logf("umd12 async: the completer of queue %X did not end; left running", (ULONG64)(ULONG_PTR)q);
-		return;
-	}
 	release_pending_writes(a, ~0ull);
 	if (a->signalled < a->issued && !marks_released(a)) {
 		umd_logf("umd12 async: queue %X goes with unfinished work; its kernel context stays until the process "

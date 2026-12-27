@@ -202,11 +202,11 @@ BOOL umd12_inner_work_lost(UMD12_DEVICE *dev)
 {
 	if (!dev)
 		return FALSE;
-	if (!dev->removed && work_lost && work_lost()) {
-		dev->removed = TRUE;
+	if (!umd12_is_removed(dev) && work_lost && work_lost()) {
+		umd12_set_removed(dev);
 		umd_log("umd12 inner: device removed after lost work", 1);
 	}
-	return dev->removed;
+	return umd12_is_removed(dev);
 }
 
 // Asked while waiting for the GPU and before handing it more work, on any
@@ -216,7 +216,7 @@ BOOL umd12_inner_gpu_lost(UMD12_DEVICE *dev)
 {
 	if (!dev || !gpu_lost || !gpu_lost())
 		return FALSE;
-	dev->removed = TRUE;
+	umd12_set_removed(dev);
 	return TRUE;
 }
 

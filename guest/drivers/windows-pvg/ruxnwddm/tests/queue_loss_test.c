@@ -5,6 +5,7 @@
 // runtime and kernel scheduler (fake_umd12.h). From ruxnwddm, run:
 //   cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -Itests -I. -include tests/fake_umd12.h \
 //      tests/queue_loss_test.c -o /tmp/queue-loss && /tmp/queue-loss
+// and once more with -fsanitize=thread. BEFORE builds it for older sources.
 #include <sys/wait.h>
 
 #include "umd12_async.c"
@@ -14,6 +15,7 @@
 pthread_mutex_t objects_lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t objects_moved = PTHREAD_COND_INITIALIZER;
 static __thread BOOL drivers_own;	// a thread the driver made
+static _Atomic DWORD thread_late;	// how long the next thread takes to start
 
 HANDLE CreateEventW(void *security, BOOL manual, BOOL set, const void *name)
 {
@@ -42,6 +44,7 @@ static void *thread_main(void *arg)
 	struct object *o = arg;
 
 	drivers_own = TRUE;
+	Sleep(thread_late);
 	o->run(o->arg);
 	SetEvent(o);
 	return NULL;
@@ -55,6 +58,7 @@ HANDLE CreateThread(void *security, SIZE_T stack, DWORD (*run)(void *), void *ar
 	o->run = run;
 	o->arg = arg;
 	pthread_create(&o->thread, NULL, thread_main, o);
+	pthread_detach(o->thread);
 	return o;
 }
 
@@ -91,7 +95,8 @@ out:
 
 // The GPU: work is done when the test says so. Then the inner fences move.
 static pthread_mutex_t gpu_lock = PTHREAD_MUTEX_INITIALIZER;
-static unsigned handed_over, done_work, signals_failing, events_failing;
+static _Atomic unsigned handed_over, done_work, signals_failing, events_failing;
+static _Atomic DWORD fence_takes;	// to read it, for a thread of the driver's own
 static struct { ID3D12Fence *fence; UINT64 value; unsigned after; } inner_signals[256];
 static unsigned inner_count;
 
@@ -112,7 +117,12 @@ static void gpu_run(void)
 	}
 }
 
-UINT64 ID3D12Fence_GetCompletedValue(ID3D12Fence *f) { return __atomic_load_n(&f->value, __ATOMIC_SEQ_CST); }
+UINT64 ID3D12Fence_GetCompletedValue(ID3D12Fence *f)
+{
+	if (drivers_own && fence_takes)
+		Sleep(fence_takes);
+	return __atomic_load_n(&f->value, __ATOMIC_SEQ_CST);
+}
 
 HRESULT ID3D12Fence_SetEventOnCompletion(ID3D12Fence *f, UINT64 value, HANDLE event)
 {
@@ -159,10 +169,10 @@ static void gpu_finish(void)
 // signals. A signal that passes before the GPU is done is the fault.
 struct context { struct { BOOL wait; UINT fence; UINT64 value; unsigned after; } packets[256]; unsigned head, count; };
 static pthread_mutex_t kernel_lock = PTHREAD_MUTEX_INITIALIZER;
-static UINT64 kernel_fences[64], app_fence;
-static unsigned kernel_fence_count, faults, told, wrong_thread;
-static DWORD error_takes;
-static BOOL app_removed, raises = TRUE, os_removed, background_fails;
+static _Atomic UINT64 kernel_fences[64], app_fence;
+static _Atomic unsigned kernel_fence_count, faults, told, wrong_thread;
+static _Atomic DWORD error_takes, back_again;
+static _Atomic BOOL app_removed, raises = TRUE, os_removed, background_fails;
 static HANDLE app_event;
 
 static void kernel_run(struct context *c)
@@ -185,7 +195,7 @@ static HRESULT create_sync(HANDLE d, D3DDDICB_CREATESYNCHRONIZATIONOBJECT2 *so)
 {
 	(void)d;
 	so->hSyncObject = ++kernel_fence_count;
-	so->Info.MonitoredFence.FenceValueCPUVirtualAddress = &kernel_fences[so->hSyncObject];
+	so->Info.MonitoredFence.FenceValueCPUVirtualAddress = (void *)&kernel_fences[so->hSyncObject];
 	return S_OK;
 }
 
@@ -232,8 +242,14 @@ static void app_signal(UINT64 value)
 // pfnSetErrorCb: the runtime removes the device.
 HRESULT umd12_error(UMD12_DEVICE *dev, HRESULT hr, const char *what)
 {
-	(void)dev, (void)what;
+	(void)what;
 	Sleep(error_takes);
+	if (back_again) {	// the runtime calls the driver while it is told
+		ULONGLONG start = GetTickCount64();
+
+		umd12_report_loss(dev);
+		back_again = (DWORD)(GetTickCount64() - start) + 1;
+	}
 	pthread_mutex_lock(&kernel_lock);
 	told++;
 	wrong_thread += drivers_own;
@@ -260,16 +276,21 @@ static HRESULT queue_background(D3D12DDI_HRTDEVICE d, void (*run)(void *), void 
 	background.run = run;
 	background.arg = arg;
 	pthread_create(&t, NULL, background_main, NULL);
+	pthread_detach(t);
 	return S_OK;
 }
 
 BOOL umd12_async_on = TRUE;
-static BOOL gpu_is_lost;
+static _Atomic BOOL gpu_is_lost;
 
 BOOL umd12_inner_gpu_lost(UMD12_DEVICE *dev)
 {
 	if (gpu_is_lost)
+#ifdef BEFORE
 		dev->removed = TRUE;
+#else
+		umd12_set_removed(dev);
+#endif
 	return gpu_is_lost;
 }
 
@@ -298,7 +319,7 @@ static void create(void)
 	app_event = CreateEventW(NULL, FALSE, FALSE, NULL);
 	list.inner = &inner_list;
 	umd12_async_queue_start(q);
-	assert(!q->async == !umd12_async_on);
+	assert(!q->async == !umd12_async_on || thread_late);
 }
 
 static void execute(void)
@@ -328,7 +349,7 @@ static void destroy(void)
 
 static void *lose_later(void *unused) { Sleep(3000); gpu_is_lost = TRUE; return unused; }
 static void *finish_later(void *unused) { Sleep(15000); gpu_finish(); return unused; }
-static void later(void *(*f)(void *)) { pthread_t t; pthread_create(&t, NULL, f, NULL); }
+static void later(void *(*f)(void *)) { pthread_t t; pthread_create(&t, NULL, f, NULL); pthread_detach(t); }
 
 static BOOL finished_work(void)
 {
@@ -439,6 +460,45 @@ static BOOL two_tell(void)
 	return app_fence == ~0ull && told == 1;
 }
 
+// The runtime calls back into the driver from the report itself.
+static BOOL told_and_back(void)
+{
+	umd12_async_on = FALSE;
+	back_again = 1;
+	create();
+	gpu_is_lost = TRUE;
+	execute();
+	return told == 1 && back_again < 500;
+}
+
+// The completer is held up for longer than anyone would wait for it, as it was
+// by a pipeline build that kept winemetal's lock.
+static BOOL slow_completer(void)
+{
+	create();
+	fence_takes = 9500;
+	SetEvent(q->async->wake);
+	Sleep(500);
+	destroy();
+	Sleep(30000);	// for the sanitizer to say what it found
+	return !told && !left;
+}
+
+// Its thread starts only when the queue has been given up and is gone.
+static BOOL late_completer(void)
+{
+	thread_late = 9000;
+	create();
+	BOOL drains = !q->async;
+	umd12_queue_end(q);
+	free(q->internal_fence);
+	free(q->inner);
+	free(q);
+	free(dev);
+	Sleep(4000);
+	return drains;
+}
+
 int main(void)
 {
 	static const struct { const char *name; BOOL (*run)(void); } cases[] = {
@@ -451,6 +511,9 @@ int main(void)
 		{ "15 s of work, waits fail, the queue goes", slow_and_no_event },
 		{ "Windows removes the device by itself", windows_removes },
 		{ "two threads tell the runtime", two_tell },
+		{ "the runtime calls back while it is told", told_and_back },
+		{ "the completer is held up, the queue goes", slow_completer },
+		{ "the completer starts after the queue", late_completer },
 	};
 	int bad = 0;
 
@@ -465,7 +528,7 @@ int main(void)
 
 			ok = ok && !faults && !wrong_thread;
 			printf("%s %s: fence %lld, told %u, ordinary value too early %u, on the driver's thread %u\n",
-			       ok ? "ok  " : "FAIL", cases[i].name, (long long)app_fence, told, faults, wrong_thread);
+			       ok ? "ok  " : "FAIL", cases[i].name, (long long)app_fence, (unsigned)told, (unsigned)faults, (unsigned)wrong_thread);
 			_exit(!ok);
 		}
 		waitpid(child, &status, 0);

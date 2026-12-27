@@ -24,6 +24,7 @@ typedef int BOOL;
 typedef uint32_t UINT, ULONG, DWORD, D3DKMT_HANDLE;
 typedef int32_t LONG, HRESULT;
 typedef int64_t LONG64, LONGLONG;
+typedef uint64_t ULONGLONG;
 typedef unsigned long long UINT64, ULONG64;
 typedef uintptr_t SIZE_T, ULONG_PTR;
 typedef unsigned char BYTE;
@@ -86,6 +87,20 @@ DWORD WaitForMultipleObjects(DWORD count, const HANDLE *h, BOOL all, DWORD ms);
 static inline DWORD WaitForSingleObject(HANDLE h, DWORD ms) { return WaitForMultipleObjects(1, &h, FALSE, ms); }
 static inline void Sleep(DWORD ms) { usleep(ms * 1000 / SCALE + 1); }
 static inline HANDLE GetCurrentThread(void) { return NULL; }
+static inline DWORD GetCurrentThreadId(void)
+{
+	static _Atomic DWORD last;
+	static __thread DWORD id;
+
+	return id ? id : (id = atomic_fetch_add(&last, 1) + 1);
+}
+static inline ULONGLONG GetTickCount64(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return ((ULONGLONG)t.tv_sec * 1000000000 + (ULONGLONG)t.tv_nsec) / (1000000 / SCALE);
+}
 static inline BOOL SetThreadPriority(HANDLE h, int p) { (void)h; (void)p; return TRUE; }
 static inline DWORD GetEnvironmentVariableA(const char *n, char *b, DWORD s) { (void)n; (void)b; (void)s; return 0; }
 static inline BOOL QueryPerformanceCounter(LARGE_INTEGER *v) { v->QuadPart = 0; return TRUE; }
@@ -147,8 +162,7 @@ typedef struct {
 	const D3DDDI_DEVICECALLBACKS *kt;
 	const D3D12DDI_CORELAYER_DEVICECALLBACKS_0022 *core;
 	ID3D12Device *inner;
-	BOOL removed;
-	volatile LONG loss_queued, loss_told;
+	volatile LONG removed, loss_queued, loss_told, loss_teller;
 	SRWLOCK async_lock;
 	struct umd12_command_queue *async_queues[UMD12_ASYNC_QUEUES];
 	SRWLOCK surf_rtv_lock;
@@ -212,5 +226,7 @@ void umd12_q_write_release_all(UMD12_COMMAND_QUEUE *q);
 BOOL umd12_inner_gpu_lost(UMD12_DEVICE *dev);
 BOOL umd12_report_loss(UMD12_DEVICE *dev);
 void umd12_queue_loss_report(UMD12_DEVICE *dev);
+BOOL umd12_is_removed(UMD12_DEVICE *dev);
+void umd12_set_removed(UMD12_DEVICE *dev);
 HRESULT umd12_error(UMD12_DEVICE *dev, HRESULT hr, const char *what);
 #endif

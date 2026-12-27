@@ -12,21 +12,35 @@
 // dev->loss_told
 enum { TELLING = 1, TOLD };
 
+BOOL umd12_is_removed(UMD12_DEVICE *dev)
+{
+	return InterlockedCompareExchange(&dev->removed, 0, 0) != 0;
+}
+
+void umd12_set_removed(UMD12_DEVICE *dev)
+{
+	InterlockedExchange(&dev->removed, 1);
+}
+
 // In a DDI call, with no lock held: tells the runtime once. Only there is
 // pfnSetErrorCb known to be allowed. TRUE: the device is removed.
 BOOL umd12_report_loss(UMD12_DEVICE *dev)
 {
-	UINT tries;
+	LONG me = (LONG)GetCurrentThreadId();
+	ULONGLONG start;
 
-	if (!dev || (!umd12_inner_gpu_lost(dev) && !dev->removed))
+	if (!dev || (!umd12_inner_gpu_lost(dev) && !umd12_is_removed(dev)))
 		return FALSE;
 	if (!InterlockedCompareExchange(&dev->loss_told, TELLING, 0)) {
+		InterlockedExchange(&dev->loss_teller, me);
 		umd12_error(dev, DXGI_ERROR_DEVICE_REMOVED, "GPU work that did not end");
 		InterlockedExchange(&dev->loss_told, TOLD);
-	} else {
+	} else if (InterlockedCompareExchange(&dev->loss_teller, 0, 0) != me) {
 		// The runtime must know before this call returns, too. Not for
-		// ever: it could be this very thread that is telling it.
-		for (tries = 0; dev->loss_told == TELLING && tries < 1000; tries++)
+		// ever, as it may hold something the other thread needs. This
+		// very thread is back here when the runtime calls while it is told.
+		start = GetTickCount64();
+		while (InterlockedCompareExchange(&dev->loss_told, 0, 0) == TELLING && GetTickCount64() - start < 1000)
 			Sleep(1);
 	}
 	return TRUE;
@@ -35,7 +49,7 @@ BOOL umd12_report_loss(UMD12_DEVICE *dev)
 // At the end of a DDI call that waited. Costs nothing on a sound device.
 void umd12_tell_removed(UMD12_DEVICE *dev)
 {
-	if (dev && dev->removed)
+	if (dev && umd12_is_removed(dev))
 		umd12_report_loss(dev);
 }
 
@@ -57,8 +71,8 @@ void umd12_queue_loss_report(UMD12_DEVICE *dev)
 	const D3D12DDI_CORELAYER_DEVICECALLBACKS_0062 *core = (const void *)dev->core;
 	HRESULT hr = E_NOTIMPL;
 
-	dev->removed = TRUE;
-	if (dev->loss_told || InterlockedExchange(&dev->loss_queued, 1))
+	umd12_set_removed(dev);
+	if (InterlockedCompareExchange(&dev->loss_told, 0, 0) || InterlockedExchange(&dev->loss_queued, 1))
 		return;
 	if (dev->adapter && dev->adapter->ddi_version >= D3D12DDI_SUPPORTED_0062 && core &&
 	    core->pfnQueueBackgroundProcessingWorkCb)

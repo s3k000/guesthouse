@@ -218,7 +218,7 @@ BOOL umd12_queue_drain(UMD12_COMMAND_QUEUE *q)
 	done = SUCCEEDED(ID3D12CommandQueue_Signal(q->inner, q->internal_fence, v)) &&
 	       umd12_async_wait(q, v, q->internal_event);
 	if (!done && q->dev)
-		q->dev->removed = TRUE;
+		umd12_set_removed(q->dev);
 	if (umd12_stats_on) {
 		LARGE_INTEGER end, f;
 

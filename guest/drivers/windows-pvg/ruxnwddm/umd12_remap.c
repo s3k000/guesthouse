@@ -238,7 +238,7 @@ BOOL umd12_tiles_update(UMD12_COMMAND_QUEUE *q, UMD12_RESOURCE *r, UINT regions,
 	UINT cols = (UINT)r->desc.Width / SIDE, rows = r->desc.Height / SIDE;
 	BOOL ok = FALSE, recover = TRUE;
 
-	umd12_lock(q->dev);
+	AcquireSRWLockExclusive(&q->dev->tiles_lock);
 	if (m->disabled)
 		goto out;
 	if (ranges == 1 && mode == D3D12DDI_TILE_RANGE_FLAG_SKIP) {
@@ -275,15 +275,15 @@ out:
 		umd_logf("umd12 tile remap disabled mode %u regions %u ranges %u heap %u",
 			 (ULONG64)mode, (ULONG64)regions, (ULONG64)ranges, (ULONG64)(heap != NULL));
 	}
-	umd12_unlock(q->dev);
+	ReleaseSRWLockExclusive(&q->dev->tiles_lock);
 	return ok;
 }
 
 void umd12_tiles_invalidate(UMD12_COMMAND_QUEUE *q, UMD12_RESOURCE *r)
 {
 	if (q && r && r->tiles) {
-		umd12_lock(q->dev);
+		AcquireSRWLockExclusive(&q->dev->tiles_lock);
 		disable_tiles(q, r, TRUE);
-		umd12_unlock(q->dev);
+		ReleaseSRWLockExclusive(&q->dev->tiles_lock);
 	}
 }

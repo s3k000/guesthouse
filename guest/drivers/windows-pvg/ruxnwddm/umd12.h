@@ -45,14 +45,15 @@ typedef struct umd12_device {
 	ID3D12Device *inner;
 	CRITICAL_SECTION lock;
 	BOOL lock_ready;
-	BOOL removed;
-	// GPU work that did not end (umd12_loss.c): a report is queued, made.
-	volatile LONG loss_queued, loss_told;
+	// umd12_loss.c, set and read by any thread: the device is removed, a
+	// report is queued, made, and by which thread.
+	volatile LONG removed, loss_queued, loss_told, loss_teller;
 	struct umd12_command_queue *last_queue;
 	ID3D12Resource *query_answers;	// umd12_query.c
 	// Queues that complete fences without a drain (umd12_async.c), for a
 	// present to wait on; under async_lock.
 	SRWLOCK async_lock;
+	SRWLOCK tiles_lock;	// umd12_remap.c
 	struct umd12_command_queue *async_queues[UMD12_ASYNC_QUEUES];
 	// RTV descriptors targeting shared display surfaces (umd_surfsync.c).
 	SRWLOCK surf_rtv_lock;
@@ -334,6 +335,8 @@ BOOL umd12_inner_gpu_lost(UMD12_DEVICE *dev);
 // umd12_loss.c: a removed device, and who tells the runtime.
 BOOL umd12_report_loss(UMD12_DEVICE *dev);
 void umd12_tell_removed(UMD12_DEVICE *dev);
+BOOL umd12_is_removed(UMD12_DEVICE *dev);
+void umd12_set_removed(UMD12_DEVICE *dev);
 void umd12_queue_loss_report(UMD12_DEVICE *dev);
 void umd12_lock(UMD12_DEVICE *dev);
 void umd12_unlock(UMD12_DEVICE *dev);
