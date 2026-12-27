@@ -13,8 +13,9 @@
 //
 // A second clock is for the Mac's helper. One that is gone shows in the
 // context's state, but one that hangs does not, and every wait here would last
-// for ever. It runs while the helper has work of this process and gets no
-// further in the ring.
+// for ever. It runs while the helper has work of this process, gets no further
+// in the ring, and no commit ends: it may build pipelines out of turn, and
+// then runs commits while the oldest pipeline waits.
 //
 // Both count only time in which somebody looked, so neither a machine that
 // slept nor a paused virtual machine makes them run out.
@@ -59,7 +60,7 @@ static inline uint64_t wm_awake_ms(uint64_t looked_ms, uint64_t now_ms)
 {
 	uint64_t gap = now_ms - looked_ms;
 
-	return gap > WM_STALL_LOOK_MS ? 0 : gap;
+	return !looked_ms || gap > WM_STALL_LOOK_MS ? 0 : gap;
 }
 
 struct wm_stall {
@@ -82,7 +83,7 @@ static inline enum wm_stall_answer wm_stall_look(struct wm_stall *s, uint64_t no
 	uint32_t waits = __atomic_load_n(&c->waits[(completed + 1) % WM_COMMITS], __ATOMIC_ACQUIRE);
 
 	s->looked_ms = now_ms;
-	s->behind_ms = s->behind && consumed == s->consumed ? s->behind_ms + gap : 0;
+	s->behind_ms = s->behind && consumed == s->consumed && completed == s->completed ? s->behind_ms + gap : 0;
 	s->behind = consumed < ring_head;
 	s->consumed = consumed;
 	if (s->behind && s->behind_ms >= WM_HELPER_LIMIT_MS)

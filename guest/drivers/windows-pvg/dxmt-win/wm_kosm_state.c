@@ -358,9 +358,14 @@ uint32_t wm_kosm_helper_function(const char *name)
 		if (strcmp(helper_names[i], name))
 			continue;
 		unsigned lib = helper_library[i];
-		if (!helper_lib[lib] && !send_create_library(helper_bytes[lib], helper_sizes[lib],
-							    helper_msl[lib], &helper_lib[lib]))
-			return 0;
+		if (!helper_lib[lib]) {
+			bool mine = wm_kosm_make_begin(MAKE_HELPER);
+			bool ok = helper_lib[lib] || (mine && send_create_library(helper_bytes[lib], helper_sizes[lib],
+										  helper_msl[lib], &helper_lib[lib]));
+			wm_kosm_make_end(MAKE_HELPER, ok || !mine);
+			if (!ok)
+				return 0;
+		}
 		if (!helper_fn[i] && !send_create_function(helper_lib[lib], name, &helper_fn[i]))
 			return 0;
 		return helper_fn[i];

@@ -106,6 +106,9 @@ static uint64_t next_commit_no, completed, ticks = 1000, avail = 4096ull * M;
 static unsigned uncommitted_work_cbs;
 static bool ring_full;	// too little room to tell of what is freed
 static bool wm_kosm_ring_spare(void) { return !ring_full; }
+#define NOT_TOLD UINT64_MAX
+static bool destroys_read(uint64_t *told) { return *told = 0, true; }
+void wm_kosm_destroy_id_now(uint32_t id);
 
 static uint64_t wm_kosm_completed(void) { return completed; }
 void wm_kosm_reap(void);
@@ -180,6 +183,8 @@ static bool pvg_kmt_kosm_escape(int op, struct ruxnwddm_escape_kosm_region_free 
 	return true;
 }
 
+#define wm_kosm_make_begin(what) ((void)(what), true)
+#define wm_kosm_make_end(what, made) ((void)(what), (void)(made))
 struct kosm_ref {
 	uint32_t region, offset;
 };
@@ -518,6 +523,22 @@ static void check_full_ring(void)
 	ring_full = false;
 	step(1);
 	assert(!retire_count && destroyed[id]);
+	// Memory waits for the objects that went before it: one may lie on it.
+	opt = NULL;
+	unsigned under = heap(8 * M), before = live;
+	h = wm_kosm_new_heap(&desc);
+	id = K(h).id;
+	uint64_t commit = wm_kosm_next_commit_no();
+	release(h);
+	release(under);
+	ring_full = true;
+	completed = commit;
+	step(1);
+	assert(retire_count == 2 && live == before && !destroyed[id]);
+	ring_full = false;
+	step(1);
+	assert(!retire_count && live == before - 1 && destroyed[id]);
+	opt = "1";
 	assert(!heap(1ull << 41) && !heap(UINT64_MAX));
 	puts("PASS a full ring keeps what goes, impossible sizes are refused");
 }

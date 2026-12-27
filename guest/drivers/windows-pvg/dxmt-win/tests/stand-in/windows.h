@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 typedef int BOOL;
 typedef int32_t LONG, HRESULT;
@@ -63,14 +64,18 @@ static inline void LeaveCriticalSection(CRITICAL_SECTION *c)
 	pthread_mutex_unlock(&c->m);
 }
 
+extern _Atomic unsigned stand_in_scale;
+// This much longer lasts a short look, for a slow test. Defined here, so that
+// another stand-in for the Mac need not know of it.
+__attribute__((weak)) _Atomic unsigned stand_in_patience = 1;
 typedef pthread_rwlock_t SRWLOCK;
 #define SRWLOCK_INIT PTHREAD_RWLOCK_INITIALIZER
 #define AcquireSRWLockExclusive(l) ((void)pthread_rwlock_wrlock(l))
+#define TryAcquireSRWLockExclusive(l) (!pthread_rwlock_trywrlock(l))
 #define ReleaseSRWLockExclusive(l) ((void)pthread_rwlock_unlock(l))
 #define AcquireSRWLockShared(l) ((void)pthread_rwlock_rdlock(l))
 #define ReleaseSRWLockShared(l) ((void)pthread_rwlock_unlock(l))
 
-extern _Atomic unsigned stand_in_scale;
 uint64_t GetTickCount64(void);
 void Sleep(DWORD ms);
 BOOL SetEvent(HANDLE h);
@@ -85,7 +90,14 @@ static inline DWORD GetEnvironmentVariableA(const char *name, char *out, DWORD s
 	return (DWORD)strlen(v);
 }
 static inline BOOL GlobalMemoryStatusEx(MEMORYSTATUSEX *m) { m->ullAvailPhys = 8ull << 30; return TRUE; }
-static inline BOOL QueryPerformanceCounter(LARGE_INTEGER *v) { v->QuadPart = 0; return TRUE; }
-static inline BOOL QueryPerformanceFrequency(LARGE_INTEGER *v) { v->QuadPart = 1; return TRUE; }
+static inline BOOL QueryPerformanceCounter(LARGE_INTEGER *v)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	v->QuadPart = (t.tv_sec * 1000000000ll + t.tv_nsec) / stand_in_patience;
+	return TRUE;
+}
+static inline BOOL QueryPerformanceFrequency(LARGE_INTEGER *v) { v->QuadPart = 1000000000; return TRUE; }
 
 #endif

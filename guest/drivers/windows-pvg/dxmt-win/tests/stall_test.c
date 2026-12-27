@@ -48,9 +48,40 @@ static uint64_t run(struct gpu *g, uint64_t most)
 	return 0;
 }
 
+// The Mac may build pipelines out of turn, for what is drawn: the oldest one,
+// and with it what it has encoded, then stand still while commits end.
+static void check_out_of_turn(void)
+{
+	struct gpu g = fresh();
+
+	g.consumed = 100;
+	for (unsigned i = 0; i < 3000; i++, g.now += 500) {	// 25 minutes
+		commit(&g, 0, 200 + 64 * i);
+		assert(!look(&g));
+		g.completed = g.last;
+	}
+	// Then nothing ends any more: 600 s from there.
+	commit(&g, 0, g.head + 64);
+	assert(run(&g, 700000) >= WM_HELPER_LIMIT_MS && answer == WM_STALL_HELPER);
+}
+
+// The first look at a machine that has just started is no time waited.
+static void check_first_look(void)
+{
+	struct wm_reply r = {0};
+
+	assert(!wm_reply_late(&r, 1500, true, 1000) && !r.due_ms);
+	assert(!wm_reply_late(&r, 2000, true, 1000) && r.due_ms == 500);
+	assert(wm_reply_late(&r, 2500, true, 1000));
+}
+
 int main(void)
 {
 	struct gpu g = fresh();
+
+	check_out_of_turn();
+	check_first_look();
+	g = fresh();
 
 	// Nothing handed over: never, however long.
 	assert(!run(&g, 100000));
@@ -200,9 +231,9 @@ int main(void)
 	// A lower limit, as a test with a job that does end would use.
 	g = fresh();
 	commit(&g, 0, 0);
-	assert(!wm_stall_look(&stall, 0, 0, 1, 0, 0, &commits, 1000));
-	assert(!wm_stall_look(&stall, 900, 0, 1, 0, 0, &commits, 1000));
-	assert(wm_stall_look(&stall, 1000, 0, 1, 0, 0, &commits, 1000));
+	assert(!wm_stall_look(&stall, 5000, 0, 1, 0, 0, &commits, 1000));
+	assert(!wm_stall_look(&stall, 5900, 0, 1, 0, 0, &commits, 1000));
+	assert(wm_stall_look(&stall, 6000, 0, 1, 0, 0, &commits, 1000));
 	printf("stall_test: PASS\n");
 	return 0;
 }

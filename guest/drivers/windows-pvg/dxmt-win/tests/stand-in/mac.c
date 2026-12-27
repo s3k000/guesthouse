@@ -13,9 +13,9 @@
 #define MOST_IDS (1u << 20)
 #define WORK 65536u
 
-_Atomic unsigned stand_in_scale = 40, mac_build_ms, mac_faults, mac_commits, mac_pipelines, mac_libraries, log_failed;
+_Atomic unsigned stand_in_scale = 40, mac_build_ms, mac_map_ms, mac_faults, mac_commits, mac_pipelines, mac_libraries, mac_regions, mac_ring_waits, mac_heaps, mac_textures, mac_destroyed, mac_region_asks, log_failed;
 _Atomic uint64_t mac_blocked;
-_Atomic bool mac_hangs;
+_Atomic bool mac_hangs, mac_gpu_hangs, mac_forgets;
 
 CRITICAL_SECTION lock;
 
@@ -43,7 +43,8 @@ void pvg_log(const char *format, ...)
 	}
 }
 void wm_umd_line(const char *line) { (void)line; }
-bool wm_process_ending(void) { return false; }
+_Atomic bool process_ends;
+bool wm_process_ending(void) { return process_ends; }
 bool wm_open_device(void) { return wm_kosm_try_open(); }
 void wm_trace_say(const char *kind, const char *what) { (void)kind, (void)what; }
 bool wm_tracing(void) { return false; }
@@ -67,7 +68,7 @@ static struct kosm_device_page *page;
 static struct kosm_ctx_header *hdr;
 static uint8_t *block;
 
-static struct { uint8_t *va; uint64_t size; uint32_t serial; bool live, asked; } regions[REGIONS];
+static struct { uint8_t *va; uint64_t size; uint32_t serial; unsigned textures; uint64_t mapped; bool live, asked; } regions[REGIONS];
 static pthread_mutex_t region_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct { _Atomic(int *) event; uint32_t slot; uint64_t value; } binds[1024];
 
@@ -76,7 +77,7 @@ struct work { uint32_t op; uint64_t from, ready, value; uint32_t event, region, 
 static struct work work[WORK];
 static unsigned work_first, work_count;
 static uint8_t live[MOST_IDS];
-static uint32_t slot_of[MOST_IDS];
+static uint32_t slot_of[MOST_IDS], region_of[MOST_IDS];
 static uint64_t last_commit;
 
 static uint64_t fnv(const uint8_t *p, size_t n)
@@ -112,6 +113,19 @@ static void needs(uint32_t id, const char *what)
 		fault(what, id, 0);
 }
 
+// A texture over a region's bytes keeps nothing: the region must outlive it.
+static void texture_over(uint32_t id, uint32_t region)
+{
+	pthread_mutex_lock(&region_lock);
+	if (region) {
+		regions[region].textures++;
+	} else {
+		regions[region_of[id]].textures--;
+	}
+	region_of[id] = region;
+	pthread_mutex_unlock(&region_lock);
+}
+
 static void raise_event(uint32_t slot, uint64_t value)
 {
 	uint64_t *e = (uint64_t *)(block + hdr->events_offset) + slot;
@@ -131,6 +145,9 @@ static void decode(const uint32_t *rec, uint64_t from)
 	case KOSM_OP_CREATE_TEXTURE: {
 		const struct kosm_create_texture *t = (const void *)rec;
 		made(t->id);
+		mac_textures++;
+		if (!(t->flags & KOSM_TEXTURE_HEAP) && t->memory.region < REGIONS)
+			texture_over(t->id, t->memory.region);
 		answer(t->id, t->serial, t->id + 7ull);
 		return;
 	}
@@ -196,6 +213,9 @@ static void decode(const uint32_t *rec, uint64_t from)
 	case KOSM_OP_DESTROY:
 		needs(rec[1], "what is not there destroyed");
 		live[rec[1]] = 0;
+		mac_destroyed++;
+		if (region_of[rec[1]])
+			texture_over(rec[1], 0);
 		return;
 	case KOSM_OP_EVENT_SET: {
 		const struct kosm_event_set *e = (const void *)rec;
@@ -222,8 +242,11 @@ static void decode(const uint32_t *rec, uint64_t from)
 	}
 	case KOSM_OP_QUEUE_WAIT:
 		return;
-	case KOSM_OP_CREATE_FUNCTION:
 	case KOSM_OP_CREATE_HEAP:
+		mac_heaps++;
+		made(rec[1]);
+		return;
+	case KOSM_OP_CREATE_FUNCTION:
 	case KOSM_OP_CREATE_DEPTH_STENCIL:
 	case KOSM_OP_CREATE_ARGUMENT_TABLE:
 	case KOSM_OP_CREATE_COUNTER_HEAP:
@@ -257,6 +280,8 @@ static void finish(const struct work *w)
 {
 	const uint8_t *p;
 
+	if (mac_gpu_hangs && w->op != KOSM_OP_CREATE_LIBRARY)
+		return;
 	switch (w->op) {
 	case KOSM_OP_CREATE_LIBRARY:
 		p = bytes_of(w, w->size);
@@ -280,7 +305,7 @@ static void finish(const struct work *w)
 
 static bool pass(void)
 {
-	bool busy = false;
+	bool busy = false, mapping = false;
 	uint64_t now = GetTickCount64(), head, tail = hdr->ring_tail;
 
 	if (now >= mac_blocked) {
@@ -289,17 +314,24 @@ static bool pass(void)
 		for (unsigned i = 1; i < REGIONS; i++) {
 			struct kosm_region_slot *s = (struct kosm_region_slot *)(block + hdr->regions_offset) + i;
 
-			if (!regions[i].asked)
+			if (!regions[i].asked || mac_forgets)
 				continue;
+			// Beside the ring, which then rests, as this program's records may name it.
+			if (regions[i].size >= 8u << 20 && !regions[i].mapped)
+				regions[i].mapped = now + mac_map_ms;
+			if (regions[i].mapped > now) {
+				mapping = true;
+				continue;
+			}
 			regions[i].asked = false;
-			s->gpu_base = ((uint64_t)MOST_IDS + i) << 32;
+			s->gpu_base = (((uint64_t)MOST_IDS + i) << 32) + 16384;	// no better aligned than a page
 			s->status = 0;
 			__atomic_store_n(&s->serial, regions[i].serial, __ATOMIC_RELEASE);
 			__atomic_fetch_add(&hdr->values_seq, 1, __ATOMIC_ACQ_REL);
 			busy = true;
 		}
 		pthread_mutex_unlock(&region_lock);
-		while (tail < head) {
+		while (tail < head && !mapping) {
 			const uint32_t *rec = (const void *)(block + hdr->ring_offset + tail % hdr->ring_size);
 			uint32_t words = kosm_hdr_words(rec[0]), copy[256];
 
@@ -389,6 +421,7 @@ bool pvg_kmt_kosm_escape(unsigned command, void *buf, unsigned size, LONG *statu
 		o->device_va = (uintptr_t)page;
 		pthread_t t;
 		pthread_create(&t, NULL, helper, NULL);
+		pthread_detach(t);
 		return true;
 	}
 	case RUXNWDDM_ESCAPE_KOSM_REGION: {
@@ -401,7 +434,10 @@ bool pvg_kmt_kosm_escape(unsigned command, void *buf, unsigned size, LONG *statu
 		if (i < REGIONS) {
 			regions[i].va = malloc(r->size);
 			regions[i].size = r->size;
+			regions[i].mapped = 0;
 			regions[i].live = regions[i].asked = true;
+			mac_regions++;
+			mac_region_asks++;
 			r->serial = ++regions[i].serial;
 			r->region = i;
 			r->user_va = (uintptr_t)regions[i].va;
@@ -416,7 +452,11 @@ bool pvg_kmt_kosm_escape(unsigned command, void *buf, unsigned size, LONG *statu
 		if (!regions[r->region].live || regions[r->region].serial != r->serial)
 			fault("a region freed twice", r->region, r->serial);
 		else
-			free(regions[r->region].va);
+			free(regions[r->region].va), mac_regions--;
+		// The Mac reads this before what is still in the context's ring.
+		if (regions[r->region].textures)
+			fault("a region freed under its texture", r->region, r->serial);
+		regions[r->region].textures = 0;
 		regions[r->region].live = regions[r->region].asked = false;
 		pthread_mutex_unlock(&region_lock);
 		return true;
@@ -424,6 +464,7 @@ bool pvg_kmt_kosm_escape(unsigned command, void *buf, unsigned size, LONG *statu
 	case RUXNWDDM_ESCAPE_KOSM_WAIT: {
 		const struct ruxnwddm_escape_kosm_wait *w = buf;
 		uint64_t end = GetTickCount64() + (uint64_t)w->timeout_ns / 1000000;
+		mac_ring_waits += w->what == KOSM_WAIT_CONSUMED;
 
 		while (!come(w)) {
 			if (GetTickCount64() >= end) {
