@@ -3,6 +3,7 @@
 // DXBC parts and RDAT tables use byte offsets relative to their own headers.
 #pragma once
 
+#include "pvg_dxr_pipeline.h"
 #include <stdint.h>
 #include <string.h>
 
@@ -10,6 +11,8 @@ struct pvg_dxr_names {
 	const uint8_t *strings;
 	const uint8_t *functions;
 	uint32_t bytes, count, stride;
+	const uint8_t *indices, *resources;
+	uint32_t nindices, nresources, resource_stride;
 };
 
 static inline uint32_t pvg_dxr_u32(const uint8_t *p)
@@ -60,6 +63,21 @@ static inline int pvg_dxr_names_init(struct pvg_dxr_names *out, const uint8_t *b
 			out->strings = data;
 			out->bytes = length;
 			break;
+		case 2: // IndexArrays
+			if (length & 3)
+				return 0;
+			out->indices = data;
+			out->nindices = length / 4;
+			break;
+		case 3: // ResourceTable
+			if (length < 8)
+				return 0;
+			out->nresources = pvg_dxr_u32(data);
+			out->resource_stride = pvg_dxr_u32(data + 4);
+			if (out->resource_stride < 24 || out->nresources > (length - 8) / out->resource_stride)
+				return 0;
+			out->resources = data + 8;
+			break;
 		case 4: // FunctionTable
 			if (length < 8)
 				return 0;
@@ -88,5 +106,46 @@ static inline int pvg_dxr_name(const struct pvg_dxr_names *names, uint32_t i, co
 	    !memchr(names->strings + at, 0, names->bytes - at))
 		return -1;
 	*name = (const char *)(names->strings + at);
+	return 1;
+}
+
+// Without a global root, each resource a given export actually uses must
+// have a matching local binding. Unselected functions can use other roots.
+static inline int pvg_dxr_local_covers(const struct pvg_dxr_names *names, uint32_t i, uint32_t selector,
+				      const struct pvg_dxr_binding *bindings, uint32_t count)
+{
+	if (i >= names->count)
+		return 0;
+	uint32_t at = pvg_dxr_u32(names->functions + i * names->stride + 8);
+	if (at == UINT32_MAX)
+		return 1;
+	if (at >= names->nindices)
+		return 0;
+	uint32_t n = pvg_dxr_u32(names->indices + 4*at);
+	if (n > names->nindices - at - 1)
+		return 0;
+	for (uint32_t j = 0; j < n; ++j) {
+		uint32_t index = pvg_dxr_u32(names->indices + 4*(at + 1 + j));
+		if (index >= names->nresources)
+			return 0;
+		const uint8_t *r = names->resources + index * names->resource_stride;
+		uint32_t cls = pvg_dxr_u32(r), space = pvg_dxr_u32(r + 12);
+		uint32_t lo = pvg_dxr_u32(r + 16), hi = pvg_dxr_u32(r + 20);
+		if (cls > 3 || lo > hi)
+			return 0;
+		int found = 0;
+		for (uint32_t k = 0; k < count && !found; ++k) {
+			const struct pvg_dxr_binding *b = bindings + k;
+			if ((b->selector && b->selector != selector) || b->space != space || b->reg > lo)
+				continue;
+			if ((b->kind & 0xf0) == 0x10)
+				found = ((b->kind & 15) == cls && (b->count == UINT32_MAX || hi - b->reg < b->count));
+			else if (b->reg == lo && lo == hi)
+				found = cls == 2 ? b->kind == 1 || b->kind == 2 :
+					cls == 3 ? b->kind == 5 : b->kind == cls + 3;
+		}
+		if (!found)
+			return 0;
+	}
 	return 1;
 }

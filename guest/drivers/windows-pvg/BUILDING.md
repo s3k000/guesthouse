@@ -168,7 +168,13 @@ copies at submission. A blob synthesized in GPU-only memory without a
 known layout cannot be decoded. Collection imports support filtering,
 renaming and hit groups with private shaders.
 
-Local static samplers remain unsupported. The compiler bounds query
+The driver encodes a local root's static samplers once at state object
+creation and keeps their GPU table alive through collection links and
+pipeline additions. An explicit default association wins over an implicit
+default. A pipeline can omit the global root when the selected shaders
+have all required resources in their local roots.
+
+The compiler bounds query
 traversal and source shader loops at 4096 steps and limits the number
 of shader clones in a linked kernel.
 A declared depth of 31 can therefore work for a simple recursive ray and
