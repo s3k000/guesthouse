@@ -81,6 +81,7 @@ static volatile uint64_t *events;
 static uint32_t values_count, events_count;
 
 static uint64_t ring_head, cached_tail, next_commit_no;
+static uint64_t published;	// what the Mac was told of the ring
 static uint64_t destroys_end;	// in the ring, of the last object told to go
 static unsigned uncommitted_work_cbs;
 static uint32_t vs_table_id, fs_table_id, cs_table_id, os_table_id, ms_table_id;
@@ -362,6 +363,7 @@ void wm_kosm_publish(void)
 
 	if (!hdr)
 		return;
+	published = ring_head;
 	__atomic_store_n(&hdr->ring_head, ring_head, __ATOMIC_RELEASE);
 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
 	if (dp && __atomic_load_n(&dp->helper_sleeping, __ATOMIC_RELAXED) != 0) {
@@ -402,15 +404,38 @@ static bool ring_has(uint32_t bytes)
 }
 
 // What an operation may write without having to wait for room with the lock
-// held, and what clearing up behind finished work leaves it of that.
+// held. Clearing up behind finished work leaves more than that, so that the
+// next operation need not wait for it.
 static bool ring_has_most(void) { return !ring_usable() || ring_has(ring_size / 4); }
-bool wm_kosm_ring_spare(void) { return !ring_usable() || ring_has(ring_size / 8); }
+bool wm_kosm_ring_spare(void) { return !ring_usable() || ring_has(ring_size / 2); }
+
+// The kernel wakes only when records are encoded, which a pipeline build holds
+// back, but room comes when they are read. The Mac does that in far less time
+// than a sleep takes, so look for a millisecond first.
+static bool ring_read_soon(uint64_t until)
+{
+	LARGE_INTEGER start, now, second;
+
+	QueryPerformanceFrequency(&second);
+	QueryPerformanceCounter(&start);
+	do {
+		for (unsigned i = 0; i < 50; i++) {
+			if (__atomic_load_n(&hdr->ring_tail, __ATOMIC_ACQUIRE) >= until)
+				return true;
+			YieldProcessor();
+		}
+		QueryPerformanceCounter(&now);
+	} while ((now.QuadPart - start.QuadPart) * 1000 < second.QuadPart);
+	return false;
+}
 
 // The Mac reads the kernel's ring, with the regions that go, before this one.
 // So a region goes only when the Mac has read of all objects that went before
 // it: a texture may lie on it.
 static bool destroys_read(void)
 {
+	if (destroys_end > published)
+		wm_kosm_publish();
 	return !ring_usable() || __atomic_load_n(&hdr->ring_tail, __ATOMIC_ACQUIRE) >= destroys_end;
 }
 
@@ -435,7 +460,8 @@ static void ring_make_room(void)
 
 		wm_kosm_publish();
 		unsigned held = wm_kosm_let_go();
-		bool go_on = !wm_kosm_gpu_lost() && sleep_for(KOSM_WAIT_CONSUMED, until, RING_LOOK_MS);
+		bool go_on = ring_read_soon(until) ||
+			     (!wm_kosm_gpu_lost() && sleep_for(KOSM_WAIT_CONSUMED, until, RING_LOOK_MS));
 
 		for (unsigned i = 0; i < held; i++)
 			EnterCriticalSection(&lock);
@@ -467,23 +493,16 @@ static bool ring_wait_room(uint32_t need)
 {
 	if (need > ring_size)
 		return false;
-	for (unsigned i = 0; i < 200; i++) {
-		if (ring_has(need))
-			return true;
-		YieldProcessor();
-	}
+	uint64_t until = ring_head - (ring_size - need);
+
 	wm_kosm_publish();
 	// A record left out here may be the signal a fence waits for, or a commit
 	// whose number is given out. So wait while the Mac and the GPU get on, and
-	// after that write nothing at all. Room comes when a record is read, and
-	// the kernel wakes only for those encoded, so it is looked for often.
-	while (!wm_kosm_gpu_lost()) {
-		if (ring_has(need))
-			return true;
-		if (!sleep_for(KOSM_WAIT_CONSUMED, ring_head - (ring_size - need), RING_LOOK_MS))
+	// after that write nothing at all.
+	while (!ring_read_soon(until))
+		if (wm_kosm_gpu_lost() || !sleep_for(KOSM_WAIT_CONSUMED, until, RING_LOOK_MS))
 			return false;
-	}
-	return false;
+	return ring_has(need);
 }
 
 bool wm_kosm_ring_write(const void *rec, uint32_t bytes)
@@ -512,6 +531,9 @@ bool wm_kosm_ring_write(const void *rec, uint32_t bytes)
 		waits_ahead++;
 	else if (op == KOSM_OP_DESTROY)
 		destroys_end = ring_head;
+	// In a long row of creates or of what goes, the Mac reads beside it.
+	if (ring_head - published >= ring_size / 8)
+		wm_kosm_publish();
 	return true;
 }
 

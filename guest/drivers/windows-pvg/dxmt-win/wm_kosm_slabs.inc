@@ -125,7 +125,7 @@ static void trim_slabs(void)
 {
 	uint64_t now = GetTickCount64();
 
-	if (now < next_slab_check)
+	if (now < next_slab_check || !destroys_read())
 		return;
 	next_slab_check = now + 250;
 	bool pressure = heap_slabs && heap_memory_low();
@@ -194,7 +194,7 @@ void wm_kosm_reap(void)
 	uint64_t done = wm_kosm_completed();
 
 	// Until the earliest one completes, every entry would simply stay.
-	if ((done < retire_earliest || reap_retires(done)) && slabs_empty && destroys_read())
+	if ((done < retire_earliest || reap_retires(done)) && slabs_empty)
 		trim_slabs();
 }
 

@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 typedef int BOOL;
 typedef int32_t LONG, HRESULT;
@@ -85,7 +86,14 @@ static inline DWORD GetEnvironmentVariableA(const char *name, char *out, DWORD s
 	return (DWORD)strlen(v);
 }
 static inline BOOL GlobalMemoryStatusEx(MEMORYSTATUSEX *m) { m->ullAvailPhys = 8ull << 30; return TRUE; }
-static inline BOOL QueryPerformanceCounter(LARGE_INTEGER *v) { v->QuadPart = 0; return TRUE; }
-static inline BOOL QueryPerformanceFrequency(LARGE_INTEGER *v) { v->QuadPart = 1; return TRUE; }
+static inline BOOL QueryPerformanceCounter(LARGE_INTEGER *v)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	v->QuadPart = t.tv_sec * 1000000000ll + t.tv_nsec;
+	return TRUE;
+}
+static inline BOOL QueryPerformanceFrequency(LARGE_INTEGER *v) { v->QuadPart = 1000000000; return TRUE; }
 
 #endif

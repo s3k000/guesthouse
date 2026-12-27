@@ -408,6 +408,42 @@ static void textures_over_bytes(void)
 	check(mac_regions <= regions, "memory not given back");
 }
 
+// Much goes when a commit is done, and much is made, while the Mac builds a
+// pipeline but reads on: nobody sleeps for room in the ring.
+static void much_goes_and_comes(void)
+{
+	enum { MANY = 30000 };
+	static obj_handle_t fences[MANY];
+
+	NSObject_release(commit(0));
+	for (unsigned i = 0; i < MANY; i++)
+		fences[i] = MTLDevice_newFence(0);
+	mac_check_quiet();
+	begin_build();
+	for (unsigned i = 0; i < MANY; i++)
+		NSObject_release(fences[i]);
+	mac_check_quiet();
+	unsigned built = mac_pipelines, slept = mac_ring_waits;
+
+	mac_build_ms = BUILD_MS;
+	new_pipeline(1000, 2);
+	NSObject_release(commit(0));	// tells of what went
+	while (mac_pipelines == built)
+		Sleep(10);
+	for (unsigned i = 0; i < 40; i++) {
+		NSObject_release(MTLDevice_newFence(0));
+		NSObject_release(commit(0));
+	}
+	printf("     slept %u times after a clearing up", mac_ring_waits - slept);
+	check(mac_ring_waits == slept, "slept for room after a clearing up");
+	slept = mac_ring_waits;
+	for (unsigned i = 0; i < MANY; i++)
+		fences[i] = MTLDevice_newFence(0);
+	printf(", %u times for 30000 creates\n", mac_ring_waits - slept);
+	check(mac_ring_waits == slept, "slept for room while the Mac reads");
+	mac_build_ms = 0;
+}
+
 // Everything at once, against a Mac that is slow by turns.
 static uint32_t next(uint32_t *s) { return *s = *s * 1664525u + 1013904223u, *s >> 8; }
 
@@ -662,6 +698,7 @@ int main(int argc, char **argv)
 		{ "views of two heaps in one place of the table", views_kept, false, "2" },
 		{ "the same, second half", views_kept, false, "2", 1 },
 		{ "textures over bytes that go with them", textures_over_bytes },
+		{ "much goes and much comes during a build", much_goes_and_comes },
 		{ "everything at once", everything_at_once },
 	};
 	int failed = 0, only = argc > 1 ? atoi(argv[1]) : -1;

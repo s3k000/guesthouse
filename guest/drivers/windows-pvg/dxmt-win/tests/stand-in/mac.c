@@ -13,7 +13,7 @@
 #define MOST_IDS (1u << 20)
 #define WORK 65536u
 
-_Atomic unsigned stand_in_scale = 40, mac_build_ms, mac_map_ms, mac_faults, mac_commits, mac_pipelines, mac_libraries, mac_regions, log_failed;
+_Atomic unsigned stand_in_scale = 40, mac_build_ms, mac_map_ms, mac_faults, mac_commits, mac_pipelines, mac_libraries, mac_regions, mac_ring_waits, log_failed;
 _Atomic uint64_t mac_blocked;
 _Atomic bool mac_hangs;
 
@@ -455,6 +455,7 @@ bool pvg_kmt_kosm_escape(unsigned command, void *buf, unsigned size, LONG *statu
 	case RUXNWDDM_ESCAPE_KOSM_WAIT: {
 		const struct ruxnwddm_escape_kosm_wait *w = buf;
 		uint64_t end = GetTickCount64() + (uint64_t)w->timeout_ns / 1000000;
+		mac_ring_waits += w->what == KOSM_WAIT_CONSUMED;
 
 		while (!come(w)) {
 			if (GetTickCount64() >= end) {
