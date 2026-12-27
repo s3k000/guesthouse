@@ -274,4 +274,7 @@ int case_rt_many_hg_scale(struct rt_ctx *c);
 int case_rt_indirect_nested(struct rt_ctx *c);
 int case_rt_null_as(struct rt_ctx *c);
 
+/* Records that change before a launch (d3d12rt_records.c) */
+int case_rt_records(struct rt_ctx *c);
+
 #endif

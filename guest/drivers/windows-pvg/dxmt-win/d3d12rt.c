@@ -615,6 +615,7 @@ static const struct case_entry g_cases[] = {
 	{ "rt_many_hg_scale",  case_rt_many_hg_scale,  true  },
 	{ "rt_indirect_nested",case_rt_indirect_nested,true  },
 	{ "rt_null_as",        case_rt_null_as,        false },
+	{ "rt_records",        case_rt_records,        false },
 };
 
 static void print_usage(void)
