@@ -44,6 +44,28 @@ for table in (False, True):
     sig += words(0 if table else 3, 0, 48, 4, 0, 48 + len(srv)) + srv + words(0, 0)
     (out / ('table.rts' if table else 'root.rts')).write_bytes(chunk(b'RTS0', sig))
 
+# The Metal compiler on M6 can terminate on a query and a texture
+# sample with even one known coordinate. Exercise both, one, and none.
+sig = words(1, 3, 24, 0, 124, 0, 0, 0, 60, 4, 0, 88, 0, 0, 96)
+sig += words(1, 68, 0, 2, 0, 0, 0, 0, 0, 1, 104, 3, 1, 0, 0, 0)
+(out / 'sample.rts').write_bytes(chunk(b'RTS0', sig))
+sample = cs.replace('define void @main()', '''%dx.types.ResRet.f32 = type { float, float, float, float, i32 }
+declare %dx.types.ResRet.f32 @dx.op.sampleLevel.f32(i32, %dx.types.Handle, %dx.types.Handle, float, float, float, float, i32, i32, i32, float)
+define void @main()''')
+sample = sample.replace('!3, !4, null, null', '!3, !4, null, !9').replace('!3 = !{!5}', '!3 = !{!5, !11}')
+sample += '''!9 = !{!10}
+!10 = !{i32 0, i8* undef, !"filter", i32 0, i32 0, i32 1, i32 0, null}
+!11 = !{i32 1, i8* undef, !"image", i32 0, i32 1, i32 1, i32 2, i32 0, !12}
+!12 = !{i32 0, i32 9}
+'''
+sample = sample.replace('%bits = bitcast float %distance to i32', '''%tex = call %dx.types.Handle @dx.op.createHandle(i32 57, i8 0, i32 1, i32 1, i1 false)
+  %filter = call %dx.types.Handle @dx.op.createHandle(i32 57, i8 3, i32 0, i32 0, i1 false)
+  %rgba = call %dx.types.ResRet.f32 @dx.op.sampleLevel.f32(i32 62, %dx.types.Handle %tex, %dx.types.Handle %filter, float X, float Y, float undef, float undef, i32 0, i32 0, i32 undef, float 0.0)
+  %r = extractvalue %dx.types.ResRet.f32 %rgba, 0
+  %bits = bitcast float %r to i32''')
+for name, x, y in [('fixed', '0.5', '0.5'), ('mixed', '%xf', '0.5'), ('varying', '%xf', '%yf')]:
+    shader(name, 0x50065, sample.replace('float X', 'float ' + x).replace('float Y', 'float ' + y))
+
 def key(name):
     h = 2166136261
     for b in name.encode():

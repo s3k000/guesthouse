@@ -1,0 +1,66 @@
+diff --git a/src/airconv/nt/dxil_converter_base.cpp b/src/airconv/nt/dxil_converter_base.cpp
+index db8c7e0..562b07d 100644
+--- a/src/airconv/nt/dxil_converter_base.cpp
++++ b/src/airconv/nt/dxil_converter_base.cpp
+@@ -7,8 +7,9 @@
+
+ #include "llvm/ADT/DenseMap.h"
+ #include "llvm/ADT/SmallPtrSet.h"
+ #include "llvm/ADT/SmallVector.h"
++#include "llvm/Analysis/VectorUtils.h"
+ #include "llvm/IR/Constants.h"
+ #include "llvm/IR/DerivedTypes.h"
+ #include "llvm/IR/IRBuilder.h"
+ #include "llvm/IR/Instructions.h"
+@@ -809,8 +810,29 @@ Converter::BuildResRet(const CallInst &Call, Value *VecOrScalar, Value *Residenc
+   Result = ir.CreateInsertValue(Result, Status, 4);
+   return Result;
+ }
+
++// Based on Mesa src/air/nir_to_air.c (c8b34563), hide_known_coord.
++// Copyright 2026 Guesthouse contributors. SPDX-License-Identifier: MIT
++// On M6, compiling a shader with an intersection query and even one
++// constant sampling coordinate can terminate the Metal compiler. Keep
++// that coordinate opaque using a thread-local volatile round trip.
++static Value *
++querySampleCoord(IRBuilder<> &B, Value *Coord) {
++  auto *Ty = cast<FixedVectorType>(Coord->getType());
++  for (unsigned I = 0; I < Ty->getNumElements(); ++I) {
++    if (!isa_and_nonnull<ConstantFP>(findScalarElement(Coord, I)))
++      continue;
++    auto &Entry = B.GetInsertBlock()->getParent()->getEntryBlock();
++    IRBuilder<> Prologue(&Entry, Entry.getFirstInsertionPt());
++    auto *Slot = Prologue.CreateAlloca(Ty);
++    Slot->setAlignment(Align(16));
++    B.CreateAlignedStore(Coord, Slot, Align(16), true);
++    return B.CreateAlignedLoad(Ty, Slot, Align(16), true);
++  }
++  return Coord;
++}
++
+ Value *
+ Converter::MakeVec(ArrayRef<Value *> Components) {
+   Type *element = Components.front()->getType();
+   Value *vec = PoisonValue::get(FixedVectorType::get(element, Components.size()));
+@@ -2145,8 +2167,10 @@ Converter::EmitSample(const CallInst &Call, uint32_t OpId) {
+         std::to_string(static_cast<uint32_t>(TextureDescriptor->ResourceKindLogical))
+     );
+   }
+
++  if (!queries_.empty())
++    Coord = querySampleCoord(ir, Coord);
+   llvm::Value *Value = nullptr, *Residency = nullptr;
+   bool Implicit = OpId == kOpSample || OpId == kOpSampleBias || OpId == kOpSampleCmp;
+   if (Implicit && UsesQuadDerivatives()) {
+     // outside pixel shaders: gradients from the quad (nt/dxil_quad_derivs.cpp)
+@@ -2348,8 +2372,10 @@ Converter::EmitGather(const CallInst &Call, uint32_t OpId) {
+         std::to_string(static_cast<uint32_t>(TextureDescriptor->ResourceKindLogical))
+     );
+   }
+
++  if (!queries_.empty())
++    Coord = querySampleCoord(ir, Coord);
+   llvm::Value *Value = nullptr, *Residency = nullptr;
+   if (OpId == kOpTextureGatherCmp) {
+     auto Reference = Get(Call.getArgOperand(10));
+     if (!Reference)
