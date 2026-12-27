@@ -1,0 +1,43 @@
+394 frames, 72.17 ms a frame on the GPU's clock
+
+ ms/frame  share    times    draws  step
+   20.321  28.2%    189.0    177.1  pass 1024x1024x6, 0 colours, depth D16_UNORM
+    5.793   8.0%      0.4      0.0  rays ec2aaeb7, 983040x1x1, pipeline of 357 stages
+    4.105   5.7%    254.3      0.0  other compute, copies
+    3.941   5.5%      0.0      0.0  (nothing to do: a cut before a launch of rays)
+    3.327   4.6%      0.2      0.0  rays 45f95d8a, 1280x720x1, pipeline of 329 stages
+    3.045   4.2%      0.2      0.0  rays ec2aaeb7, 983040x1x1, pipeline of 288 stages
+    3.041   4.2%      0.2      0.0  rays ec2aaeb7, 983040x1x1, pipeline of 329 stages
+    2.888   4.0%      0.1      0.0  rays 45f95d8a, 1280x720x1, pipeline of 325 stages
+    2.608   3.6%      1.0      0.0  dispatch f40d7c59, 160x96x128
+    2.266   3.1%      1.0      0.0  dispatch 75f220be, 1280x720x1
+    1.892   2.6%     20.6     42.4  pass 1280x720x1, 1 colour R16G16B16A16_SFLOAT, depth D32_SFLOAT_S8_UINT
+    1.683   2.3%      0.1      0.0  rays ec2aaeb7, 983040x1x1, pipeline of 353 stages
+    1.637   2.3%      1.0      0.0  dispatch 9f8c74d4, 122880x1x1
+    1.351   1.9%      0.2      0.0  rays 45f95d8a, 1280x720x1, pipeline of 288 stages
+    1.323   1.8%      1.0      0.0  dispatch 6e87671b, 1280x720x1
+    1.220   1.7%      0.4      0.0  rays 45f95d8a, 1280x720x1, pipeline of 357 stages
+    1.193   1.7%     12.1    100.5  pass 1280x720x1, 6 colours, first R16G16B16A16_SFLOAT, depth D32_SFLOAT_S8_UINT
+    0.970   1.3%      0.0      0.0  (nothing to do: between submissions)
+    0.835   1.2%      4.8     10.3  pass 1280x720x1, 1 colour B8G8R8A8_UNORM, depth D32_SFLOAT_S8_UINT
+    0.773   1.1%     57.3     33.0  pass 64x64x64, 2 colours, first R16G16B16A16_SFLOAT, depth none
+    0.723   1.0%      0.1      0.0  rays 45f95d8a, 1280x720x1, pipeline of 353 stages
+    0.691   1.0%      0.1      0.0  rays ec2aaeb7, 983040x1x1, pipeline of 325 stages
+    0.661   0.9%      8.5      6.1  pass 1280x720x1, 1 colour R16G16B16A16_SFLOAT, depth none
+    0.572   0.8%      1.0      0.0  rays 00000000, 1280x768x1, pipeline of 3 stages
+    0.465   0.6%      6.8    118.2  pass 1280x720x1, 0 colours, depth D32_SFLOAT_S8_UINT
+    0.334   0.5%      1.0      1.0  pass 1280x720x1, 1 colour R8_UNORM, depth none
+    4.511   6.3%    148.6    108.0  (201 more)
+   72.171 100.0%      0.0      0.0  all rows
+
+by kind
+   28.050  38.9%    346.3    596.6  render passes
+   24.533  34.0%      3.0      0.0  launches of rays
+   10.273  14.2%    103.6      0.0  the program's dispatches
+    4.912   6.8%      0.0      0.0  nothing to do
+    4.105   5.7%    254.3      0.0  copies, and the driver's compute elsewhere
+    0.298   0.4%      2.7      0.0  builds of acceleration structures
+
+checks: render passes by their second reading (fragment stage) 27.37 ms, by the first 28.05; 290385 stamps, 1310 without a time of their own (never submitted, or done during earlier work), 0 recordings read too late
+NOT ALL IS MEASURED: 3558 of 15139 command buffers (23.5%) had no room for time stamps, or may run twice at a time. Their time is missing above.
+what measuring costs: 75.1 ms a frame with it, 72.3 without, +2.8
