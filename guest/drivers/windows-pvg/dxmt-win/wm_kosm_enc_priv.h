@@ -95,6 +95,7 @@ struct wm_kosm_enc {
 	uint32_t sub_ops;
 	uint32_t multi_ops;	// prepares among them, which need no order
 	bool compute_had_barrier;
+	bool as_barrier;
 
 	uint32_t rt_formats[KOSM_MAX_COLOR];
 	uint64_t vs_base[KOSM_ARG_MAX_BUFFERS];

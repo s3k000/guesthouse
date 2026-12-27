@@ -356,7 +356,8 @@ const struct pvg_rt_command *wm_rt_encode(struct wm_kosm_enc *e, const struct pv
 		goto done;
 	// AS work has its own stage. The helper expands it to include the
 	// dispatch and blit stages it uses for validation and compacted sizes.
-	if (e->sub_ops)
+	// DXMT's opening fence wait increments sub_ops before any AS work.
+	if (e->as_barrier)
 		wm_kosm_emit_barrier(cb, KOSM_BARRIER_ENCODER_STAGES, KOSM_MTL_STAGE_AS, KOSM_MTL_STAGE_AS);
 	else
 		wm_kosm_emit_barrier(cb, KOSM_BARRIER_QUEUE_STAGES, KOSM_MTL_STAGE_ALL, KOSM_MTL_STAGE_AS);
@@ -383,6 +384,7 @@ const struct pvg_rt_command *wm_rt_encode(struct wm_kosm_enc *e, const struct pv
 		break;
 	}
 	if (ok) {
+		e->as_barrier = true;
 		cb->has_as = true;
 		cb->pending_for_compute |= KOSM_MTL_STAGE_AS;
 		cb->pending_for_render |= KOSM_MTL_STAGE_AS;

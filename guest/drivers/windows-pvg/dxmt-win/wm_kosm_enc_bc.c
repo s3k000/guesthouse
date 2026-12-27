@@ -365,6 +365,7 @@ static const struct wmtcmd_base *handle_blit_cmd(struct wm_kosm_enc *e, const st
 		e->cs_dirty = true;
 		e->has_pipeline = false;
 		e->sub_ops = 0;
+		e->as_barrier = false;
 		break;
 	}
 	case WMTBlitCommandResolveCounters: {

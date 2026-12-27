@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Run the actual RT v2 recorder on a Mac with a local ring and value slots.
 #include <assert.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -25,7 +26,7 @@ struct wm_kosm_obj {
 };
 struct object { struct { struct wm_kosm_obj kosm; } u; };
 struct wm_kosm_cb { unsigned as_geometries, pending_for_compute, pending_for_render, has_as, failed; struct wm_rt_scratch *rt_scratch; };
-struct wm_kosm_enc { struct wm_kosm_cb *cb; unsigned sub_ops, has_pipeline; };
+struct wm_kosm_enc { struct wm_kosm_cb *cb; unsigned sub_ops, has_pipeline; bool as_barrier; };
 struct wm_kosm_slab { int unused; };
 
 #include "../wm_kosm_rt.h"
@@ -36,7 +37,7 @@ static struct wm_kosm_slab slab;
 static union { struct kosm_device_page dp; unsigned char data[4096]; } page;
 static struct kosm_as_geometry geometry[8];
 static uint64_t values[MAX_IDS];
-static uint32_t ids, queries, creates, destroys, dispatches, barriers;
+static uint32_t ids, queries, creates, destroys, dispatches, barriers, queue_as, encoder_as;
 static uint32_t records[4096], words;
 
 static bool wm_open_device(void) { return true; }
@@ -138,6 +139,10 @@ static void wm_kosm_emit_barrier(struct wm_kosm_cb *cb, uint32_t arg, uint32_t a
 {
 	assert(cb && (arg == KOSM_BARRIER_ENCODER_STAGES || arg == KOSM_BARRIER_QUEUE_STAGES));
 	assert((after | before) & KOSM_MTL_STAGE_AS);
+	if (before == KOSM_MTL_STAGE_AS) {
+		queue_as += arg == KOSM_BARRIER_QUEUE_STAGES && after == KOSM_MTL_STAGE_ALL;
+		encoder_as += arg == KOSM_BARRIER_ENCODER_STAGES && after == KOSM_MTL_STAGE_AS;
+	}
 	barriers++;
 }
 
@@ -178,7 +183,8 @@ int main(void)
 		.max_primitives = 1024, .vertex_formats = UINT64_MAX, .max_as_bytes = 16384};
 	buffer.u.kosm = (struct wm_kosm_obj){.size = 65536, .gpu_address = 0x10000, .subkind = WK_BUFFER};
 	struct wm_kosm_cb cb = {0};
-	struct wm_kosm_enc e = {.cb = &cb};
+	// The DXMT wait at the start of a pass already counts as an operation.
+	struct wm_kosm_enc e = {.cb = &cb, .sub_ops = 1};
 	struct pvg_rt_geometry desc = {.vertices = 3, .format = PVG_RT_R32G32B32_FLOAT, .stride = 12, .input = 0x3000};
 	struct pvg_rt_command cmd = {.dst = 0x10000, .dst_buffer = 1, .scratch = 0x20000,
 		.inputs = {.flags = 3, .count = 1, .geometries = &desc}};
@@ -219,22 +225,29 @@ int main(void)
 	assert(!b->geometries.region && b->type == KOSM_AS2_TOP && kosm_u64_get(b->instances) == 0x20000);
 	assert(kosm_u64_get(b->scratch) == 0x20200 && creates == 2 && queries == 2);
 	assert(dispatches == 4); // Still translate every TLAS instance.
+	assert(queue_as == 1 && encoder_as == 2);
 	cmd.operation = PVG_RT_COMPACTED_SIZE;
 	cmd.dst = 0x40000;
 	uint32_t pos = words;
+	e = (struct wm_kosm_enc){.cb = &cb, .sub_ops = 1};
 	wm_rt_encode(&e, &cmd);
+	assert(queue_as == 2);
 	struct kosm_s_write_as_size *size = (void *)(records + pos);
 	assert(kosm_hdr_op(size->hdr) == KOSM_OP_S_WRITE_AS_SIZE && size->id == blas);
 	cmd.operation = PVG_RT_COMPACT;
 	cmd.dst = 0x1f800;
+	e = (struct wm_kosm_enc){.cb = &cb, .sub_ops = 1};
 	wm_rt_encode(&e, &cmd);
+	assert(queue_as == 3);
 	struct kosm_s_copy_as *c = (void *)(records + words - KOSM_WORDS(*c));
 	assert(kosm_hdr_arg(c->hdr) == KOSM_AS2_COMPACT && c->src == blas && c->src != c->dst);
 	assert(wm_rt_lookup(1, cmd.dst)->size == 2048);
 	cmd.operation = PVG_RT_CLONE;
 	cmd.src = cmd.dst;
 	cmd.dst = 0x13000;
+	e = (struct wm_kosm_enc){.cb = &cb, .sub_ops = 1};
 	wm_rt_encode(&e, &cmd);
+	assert(queue_as == 4);
 	assert(!cb.failed && barriers >= 9 && creates == 4 && cb.as_geometries == 3);
 	// The same application VA may be reused for a larger clone, then a
 	// top-level clone, then a BLAS. The host fixes type and size at CREATE.
