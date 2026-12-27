@@ -40,6 +40,7 @@ struct wm_kosm_cb {
 	unsigned chunk_count;
 	unsigned chunk_cap;
 
+	struct wm_rt_scratch *rt_scratch;
 	struct kosm_inline_rec *inlines;
 	unsigned inline_count;
 	unsigned inline_cap;

@@ -4,6 +4,7 @@
 
 #include "wm_kosm_enc_priv.h"
 #include "wm_kosm_sync.h"
+#include "wm_kosm_rt.h"
 
 #define MAX_NO_ATTACH_TARGETS 32u
 
@@ -246,7 +247,7 @@ void *wm_kosm_alloc_geometry(struct wm_kosm_cb *cb, uint32_t length, struct kosm
 	return va;
 }
 
-bool wm_rt_alloc_scratch(struct wm_kosm_cb *cb, uint64_t length, uint64_t *gpu)
+bool wm_rt_alloc_slab(struct wm_kosm_cb *cb, uint64_t length, uint64_t *gpu)
 {
 	return length && length <= UINT32_MAX && alloc_cb_slab(cb, (uint32_t)length, NULL, NULL, gpu, NULL);
 }
@@ -423,6 +424,7 @@ static void retire_cb_allocations(struct wm_kosm_cb *cb, uint64_t after_commit)
 	for (unsigned i = 0; i < cb->inline_count; i++)
 		wm_kosm_inline_retire(cb->inlines[i].slab, cb->inlines[i].offset,
 				      cb->inlines[i].alloc_size, after_commit);
+	wm_rt_retire_scratch(cb, after_commit);
 	cb->retired = true;
 }
 

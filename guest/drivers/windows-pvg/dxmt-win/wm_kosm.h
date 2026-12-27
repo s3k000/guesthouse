@@ -232,6 +232,7 @@ struct WMTSizeAndAlign wm_kosm_heap_tex_size_align(struct WMTTextureInfo *info);
 obj_handle_t wm_kosm_new_heap(const struct WMTHeapInfo *info);
 obj_handle_t wm_kosm_heap_new_buffer(obj_handle_t heap_h, struct WMTBufferInfo *info, uint64_t offset);
 obj_handle_t wm_kosm_heap_new_texture(obj_handle_t heap_h, struct WMTTextureInfo *info, uint64_t offset);
+bool wm_kosm_temp_buffer(uint64_t size, uint32_t *id, uint64_t *gpu);
 obj_handle_t wm_kosm_new_buffer(struct WMTBufferInfo *info, bool visibility_next);
 void wm_kosm_buffer_did_modify(obj_handle_t buffer);
 void wm_kosm_buffer_update_contents(obj_handle_t buffer, uint64_t offset,

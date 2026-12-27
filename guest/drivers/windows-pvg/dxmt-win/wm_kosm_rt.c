@@ -24,6 +24,40 @@ WINEMETAL_API bool RuxnKosmHasRaytracing(void)
 	return ok;
 }
 
+// A deserialization has no application-provided scratch buffer. Small
+// requests fit in the command buffer slab. The largest structures need
+// a dedicated private allocation, retired with the owning submission.
+struct wm_rt_scratch {
+	struct wm_rt_scratch *next;
+	uint32_t id;
+};
+
+bool wm_rt_alloc_scratch(struct wm_kosm_cb *cb, uint64_t length, uint64_t *gpu)
+{
+	if (!length)
+		return false;
+	if (wm_rt_alloc_slab(cb, length, gpu))
+		return true;
+	struct wm_rt_scratch *s = malloc(sizeof(*s));
+	if (!s || !wm_kosm_temp_buffer(length, &s->id, gpu)) {
+		free(s);
+		return false;
+	}
+	s->next = cb->rt_scratch;
+	cb->rt_scratch = s;
+	return true;
+}
+
+void wm_rt_retire_scratch(struct wm_kosm_cb *cb, uint64_t after)
+{
+	while (cb->rt_scratch) {
+		struct wm_rt_scratch *s = cb->rt_scratch;
+		cb->rt_scratch = s->next;
+		wm_kosm_defer_id_destroy(s->id, after);
+		free(s);
+	}
+}
+
 static bool value(uint32_t slot, uint32_t serial, uint64_t *result)
 {
 	uint32_t status;

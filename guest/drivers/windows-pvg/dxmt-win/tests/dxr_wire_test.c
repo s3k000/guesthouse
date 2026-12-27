@@ -24,7 +24,7 @@ struct wm_kosm_obj {
 	struct wm_rt_storage *structures;
 };
 struct object { struct { struct wm_kosm_obj kosm; } u; };
-struct wm_kosm_cb { unsigned as_geometries, pending_for_compute, pending_for_render, has_as, failed; };
+struct wm_kosm_cb { unsigned as_geometries, pending_for_compute, pending_for_render, has_as, failed; struct wm_rt_scratch *rt_scratch; };
 struct wm_kosm_enc { struct wm_kosm_cb *cb; unsigned sub_ops, has_pipeline; };
 struct wm_kosm_slab { int unused; };
 
@@ -149,9 +149,21 @@ static void *wm_kosm_stream_emit_fixed(struct wm_kosm_cb *cb, uint32_t bytes)
 	return r;
 }
 
-bool wm_rt_alloc_scratch(struct wm_kosm_cb *cb, uint64_t length, uint64_t *gpu)
+static bool wm_kosm_temp_buffer(uint64_t size, uint32_t *id, uint64_t *gpu)
 {
-	assert(cb && length && length <= 4096);
+	assert(size > (16u << 20));
+	if (size == UINT64_MAX)
+		return false;
+	*gpu = 0x40000;
+	*id = wm_kosm_alloc_id(false);
+	return true;
+}
+
+bool wm_rt_alloc_slab(struct wm_kosm_cb *cb, uint64_t length, uint64_t *gpu)
+{
+	assert(cb && length);
+	if (length > 4096)
+		return false;
 	*gpu = 0x30000;
 	return true;
 }
@@ -327,6 +339,14 @@ int main(void)
 	buffer.u.kosm.cpu_va = NULL;
 	wm_rt_free_buffer(&buffer.u.kosm, 10);
 	assert(destroys == creates && !wm_rt_lookup(1, cmd.src));
+	uint64_t scratch_gpu;
+	assert(!wm_rt_alloc_scratch(&cb, UINT64_MAX, &scratch_gpu) && !cb.rt_scratch);
+	assert(wm_rt_alloc_scratch(&cb, 32u << 20, &scratch_gpu) && scratch_gpu == 0x40000);
+	assert(wm_rt_alloc_scratch(&cb, 17u << 20, &scratch_gpu) && destroys == creates);
+	wm_rt_retire_scratch(&cb, 17);
+	assert(!cb.rt_scratch && destroys == creates + 2);
+	wm_rt_retire_scratch(&cb, 17);
+	assert(destroys == creates + 2);
 	puts("RT v2 query/cache, build/refit, TLAS, postbuild, compact, clone and retirement passed");
 	return 0;
 }
