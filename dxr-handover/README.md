@@ -1,6 +1,6 @@
 # Ray tracing in the Windows guest on the Mac: where it stands
 
-27 December 2026. The four Direct3D fixes are open as pull requests #1605 to #1608. The other branches are on the forks github.com/s3k000/guesthouse and github.com/s3k000/mesa, without pull requests. Measured on an M6 with 32 GB, Windows 11 on ARM with 18 GB. What isn't measured is called a guess.
+27 December 2026. The four Direct3D fixes are in `main` since the evening (#1605 to #1608), but in no driver package yet. The other branches are on the forks github.com/s3k000/guesthouse and github.com/s3k000/mesa, without pull requests. Measured on an M6 with 32 GB, Windows 11 on ARM with 18 GB. What isn't measured is called a guess.
 
 ## What works now
 
@@ -35,7 +35,7 @@ DirectX Raytracing 1.1 runs in Windows in two ways. On both the benchmark of Bri
 
 | | Branch | State |
 |---|---|---|
-| 1 | Guesthouse `pr-d3d12-texture-sizes`, `-heap-memory`, `-shader-reads`, `-copy-slices` | **Pull requests #1605, #1606, #1607, #1608.** Faults of 0.4.6 outside ray tracing. Tested together in Windows on ARM64, x64 and x86, not in a game |
+| 1 | Guesthouse `pr-d3d12-texture-sizes`, `-heap-memory`, `-shader-reads`, `-copy-slices` | **Merged: #1605, #1606, #1607, #1608.** Faults of 0.4.6 outside ray tracing. Tested together in Windows on ARM64, x64 and x86, not in a game |
 | 2 | Mesa `kosm-host-next`, `aaa60e41` | The Mac helper, stores finished shaders. Ran with the game on path B. Six small pull requests are proposed in `nick-mac-helper.md`, two of them are there as `kosm-host-small-fixes` |
 | 3 | Mesa `win-dxr-rt-next`, `272e475a` | Path B, 146 commits, ran the game. Conflicts with 2 in eight files |
 | 4 | Guesthouse `win-a-system22`, `53a26abe9` | Path A, 172 commits. The game ran two commits earlier, on `046264265`. Conflicts with 1 in 13 files, as it has older forms of the same fixes |
