@@ -17,6 +17,8 @@ _Atomic unsigned stand_in_scale = 40, mac_build_ms, mac_map_ms, mac_faults, mac_
 _Atomic uint64_t mac_blocked;
 _Atomic bool mac_hangs, mac_gpu_hangs, mac_forgets;
 
+_Atomic unsigned stand_in_patience = 1;
+
 CRITICAL_SECTION lock;
 
 uint64_t GetTickCount64(void)

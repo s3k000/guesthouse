@@ -364,11 +364,85 @@ static void much_goes_and_comes(void)
 	printf("     slept %u times after a clearing up", mac_ring_waits - slept);
 	check(mac_ring_waits == slept, "slept for room after a clearing up");
 	slept = mac_ring_waits;
+	stand_in_patience = 500;	// the stand-in may be slow to run, not to read
 	for (unsigned i = 0; i < MANY; i++)
 		fences[i] = MTLDevice_newFence(0);
 	printf(", %u times for 30000 creates\n", mac_ring_waits - slept);
 	check(mac_ring_waits == slept, "slept for room while the Mac reads");
 	mac_build_ms = 0;
+}
+
+// More than three quarters of the ring, unread. The next record waits for room.
+static obj_handle_t fences[196608 / sizeof(struct kosm_create_sync) + 1];
+static void fill_the_ring(void)
+{
+	mac_check_quiet();
+	mac_blocked = GetTickCount64() + 1000000;
+	for (unsigned i = 0; i < sizeof(fences) / sizeof(fences[0]); i++)
+		fences[i] = MTLDevice_newFence(0);
+}
+
+// Recording writes nothing to the ring, and does not wait for it. What does
+// finds room without a sleep when the Mac reads again.
+static void little_room(void)
+{
+	static uint8_t bytes[256];
+	struct wmtcmd_compute_setbytes set = { .type = WMTComputeCommandSetBytes, .bytes = { bytes }, .length = 256 };
+
+	NSObject_release(new_buffer(1000, false));
+	NSObject_release(commit(0));	// has the memory for the next ones
+	fill_the_ring();
+	obj_handle_t pool = NSAutoreleasePool_alloc_init(), cb = MTLCommandQueue_commandBuffer(queue);
+	unsigned slept = mac_ring_waits;
+
+	begin();
+	obj_handle_t enc = MTLCommandBuffer_computeCommandEncoder(cb, false);
+
+	at_once("beginning commands");
+	MTLComputeCommandEncoder_encodeCommands(enc, (const void *)&set);
+	at_once("recording bytes");
+	check(mac_ring_waits == slept, "recording waited for the ring");
+	stand_in_patience = 500;
+	mac_blocked = 0;
+	NSObject_release(MTLDevice_newFence(0));
+	check(mac_ring_waits == slept, "slept although the Mac reads");
+	MTLCommandEncoder_endEncoding(enc);
+	MTLCommandBuffer_commit(cb);
+	NSObject_release(pool);
+}
+
+// Without a commit, which tells the Mac of everything.
+static void told_without_a_commit(void)
+{
+	unsigned libraries, regions;
+	obj_handle_t t;
+
+	NSObject_release(commit(0));
+	mac_check_quiet();
+	libraries = mac_libraries;
+	new_pipeline(1000, 1);
+	for (unsigned i = 0; i < 2000; i++)
+		NSObject_release(MTLDevice_newFence(0));
+	for (int i = 0; i < 100 && mac_libraries == libraries; i++)
+		Sleep(100);
+	check(mac_libraries != libraries, "a long row of records and the Mac not told");
+	regions = mac_regions;
+	t = texture_over_bytes(5u << 20);
+	NSObject_release(t);
+	for (int i = 0; i < 100 && mac_regions != regions; i++) {
+		EnterCriticalSection(&lock);
+		wm_kosm_reap();
+		LeaveCriticalSection(&lock);
+		Sleep(100);
+	}
+	check(mac_regions == regions, "memory waits for a texture the Mac was not told of");
+	// The ring has no room to tell of the texture, but nothing of what is in
+	// it is about things that go.
+	t = texture_over_bytes(5u << 20);
+	fill_the_ring();
+	NSObject_release(t);
+	check(!mac_faults, "memory went before its texture");
+	mac_blocked = 0;
 }
 
 // The process ends during a build: the other threads are gone, one of them
@@ -393,6 +467,7 @@ static void process_that_ends(void)
 	while (!taken)
 		Sleep(10);
 	process_ends = true;
+	alarm(10);
 	begin();
 	NSObject_release(b);
 	at_once("letting go of the last things");
@@ -716,6 +791,8 @@ int main(int argc, char **argv)
 		{ "a view that fails beside a kept one", view_that_fails, false, "2" },
 		{ "answers for new memory are lost", answers_lost, true },
 		{ "memory that never fits", memory_that_never_fits },
+		{ "little room in the ring", little_room },
+		{ "the Mac is told without a commit", told_without_a_commit },
 		{ "the process ends during a build", process_that_ends, true },
 		{ "everything at once", everything_at_once },
 	};
