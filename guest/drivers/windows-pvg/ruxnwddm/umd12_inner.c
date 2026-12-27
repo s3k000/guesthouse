@@ -220,6 +220,17 @@ BOOL umd12_inner_gpu_lost(UMD12_DEVICE *dev)
 	return TRUE;
 }
 
+// From the moment ExitProcess lets the DLLs go, with this the only thread.
+BOOL umd12_process_ending(void)
+{
+	static BOOLEAN(NTAPI *shutting)(void);
+
+	if (!shutting)
+		shutting = (BOOLEAN(NTAPI *)(void))(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"),
+									  "RtlDllShutdownInProgress");
+	return shutting && shutting();
+}
+
 void umd12_lock(UMD12_DEVICE *dev)
 {
 	if (dev && dev->lock_ready)

@@ -307,7 +307,8 @@ static void APIENTRY destroy_queue12(D3D12DDI_HDEVICE h, D3D12DDI_HCOMMANDQUEUE 
 
 	if (!q)
 		return;
-	umd12_queue_end(q);
+	if (!umd12_queue_end(q))
+		return;
 	umd_frame_cap_end(&q->frame_cap);
 	for (UINT i = 0; i < UMD12_OWN_SLOTS; i++)
 		if (q->overlay[i].upload)
