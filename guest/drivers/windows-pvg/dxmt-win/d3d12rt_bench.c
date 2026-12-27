@@ -300,6 +300,7 @@ static void bench_free_state(struct bench_state *st)
 void rt_bench_set_tri_geom(D3D12_RAYTRACING_GEOMETRY_DESC *g, ID3D12Resource *vb, UINT vc,
 			   ID3D12Resource *ib, UINT ic)
 {
+	memset(g, 0, sizeof(*g));
 	g->Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
 	g->Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
 	g->Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;

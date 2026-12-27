@@ -591,11 +591,20 @@ static const struct case_entry g_cases[] = {
 	{ "rt_tlas_rebuild",   case_rt_tlas_rebuild,   true  },
 	{ "rt_big_heap",       case_rt_big_heap,       true  },
 	{ "rt_hybrid_frame",   case_rt_hybrid_frame,   true  },
+	{ "rt_loops",          case_rt_loops,          true  },
+	{ "rt_sm66",           case_rt_sm66,           true  },
+	{ "rt_call_nested",    case_rt_call_nested,    true  },
+	{ "rt_as_barrier",     case_rt_as_barrier,     true  },
+	{ "rt_blas_pool",      case_rt_blas_pool,      true  },
+	{ "rt_alias_mtq",      case_rt_alias_mtq,      true  },
+	{ "rt_many_hg_scale",  case_rt_many_hg_scale,  true  },
+	{ "rt_indirect_nested",case_rt_indirect_nested,true  },
+	{ "rt_null_as",        case_rt_null_as,        false },
 };
 
 static void print_usage(void)
 {
-	printf("usage: d3d12rt [system|warp|dxmt] CASE|all|stress|engine|bench|bench_rec|bench_cpu|window|soak|list [options]\n"
+	printf("usage: d3d12rt [system|warp|dxmt] CASE|all|stress|engine|review|bench|bench_rec|bench_cpu|window|soak|list [options]\n"
 	       "options:\n"
 	       "  --out DIR       output folder for .ppm / .txt / .csv (default: .)\n"
 	       "  --width N       image width for test cases (default: 64)\n"
@@ -655,7 +664,7 @@ int main(int argc, char **argv)
 	if (!strcmp(argv[argi], "list")) {
 		for (size_t i = 0; i < ARRAYSIZE(g_cases); i++)
 			printf("%s\n", g_cases[i].name);
-		printf("stress\nengine\nbench\nbench_rec\nbench_cpu\nwindow\nsoak\nall\n");
+		printf("stress\nengine\nreview\nbench\nbench_rec\nbench_cpu\nwindow\nsoak\nall\n");
 		return 0;
 	}
 	if (!strcmp(argv[argi], "system") || !strcmp(argv[argi], "warp") || !strcmp(argv[argi], "dxmt")) {
@@ -726,6 +735,29 @@ int main(int argc, char **argv)
 			}
 		}
 		printf("\nd3d12rt engine summary: %d/%d passed (%d failed)\n", total - failed, total, failed);
+		rc = failed ? 1 : 0;
+	} else if (!strcmp(target, "review")) {
+		static const char *const rnames[] = {
+			"rt_loops", "rt_sm66", "rt_call_nested", "rt_as_barrier",
+			"rt_blas_pool", "rt_alias_mtq", "rt_many_hg_scale", "rt_indirect_nested"
+		};
+		int failed = 0, total = 0;
+		for (size_t r = 0; r < ARRAYSIZE(rnames); r++) {
+			for (size_t i = 0; i < ARRAYSIZE(g_cases); i++) {
+				if (strcmp(g_cases[i].name, rnames[r]) != 0)
+					continue;
+				total++;
+				printf("\n--- CASE %s ---\n", g_cases[i].name);
+				fflush(stdout);
+				int res = g_cases[i].fn(&c);
+				rt_debug_flush(&c);
+				printf("CASE %s: %s\n", g_cases[i].name, res == 0 ? "PASS" : "FAIL");
+				fflush(stdout);
+				if (res != 0)
+					failed++;
+			}
+		}
+		printf("\nd3d12rt review summary: %d/%d passed (%d failed)\n", total - failed, total, failed);
 		rc = failed ? 1 : 0;
 	} else if (!strcmp(target, "stress")) {
 		static const char *const snames[] = {

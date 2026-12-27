@@ -23,6 +23,14 @@ SHADERS = [
     "rt_ps_gbuf",
     "rt_lib_hybrid",
     "rt_cs_denoise",
+    "rt_lib_loops",
+    "rt_lib_sm66",
+    "rt_lib_sm65",
+    "rt_lib_review",
+    "rt_cs_ind_gen1",
+    "rt_cs_ind_gen2",
+    "rt_lib_null_as",
+    "rt_cs_rq_null",
 ]
 
 BYTES_PER_LINE = 16

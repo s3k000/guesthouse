@@ -261,4 +261,16 @@ void rt_hybrid_free(struct rt_hybrid_state *st);
 int case_rt_hybrid_frame(struct rt_ctx *c);
 int case_soak(struct rt_ctx *c, int argc, char **argv);
 
+/* Review-driven DXR cases (d3d12rt_review1.c, d3d12rt_review2.c, d3d12rt_review3.c) */
+int rt_make_review_rs(struct rt_ctx *c, ID3D12RootSignature **out);
+int case_rt_loops(struct rt_ctx *c);
+int case_rt_sm66(struct rt_ctx *c);
+int case_rt_call_nested(struct rt_ctx *c);
+int case_rt_as_barrier(struct rt_ctx *c);
+int case_rt_blas_pool(struct rt_ctx *c);
+int case_rt_alias_mtq(struct rt_ctx *c);
+int case_rt_many_hg_scale(struct rt_ctx *c);
+int case_rt_indirect_nested(struct rt_ctx *c);
+int case_rt_null_as(struct rt_ctx *c);
+
 #endif

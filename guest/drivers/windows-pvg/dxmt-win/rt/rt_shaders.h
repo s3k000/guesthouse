@@ -19,4 +19,12 @@
 #include "rt_shader_rt_ps_gbuf.h"
 #include "rt_shader_rt_lib_hybrid.h"
 #include "rt_shader_rt_cs_denoise.h"
+#include "rt_shader_rt_lib_loops.h"
+#include "rt_shader_rt_lib_sm66.h"
+#include "rt_shader_rt_lib_sm65.h"
+#include "rt_shader_rt_lib_review.h"
+#include "rt_shader_rt_cs_ind_gen1.h"
+#include "rt_shader_rt_cs_ind_gen2.h"
+#include "rt_shader_rt_lib_null_as.h"
+#include "rt_shader_rt_cs_rq_null.h"
 #endif

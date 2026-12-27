@@ -39,6 +39,14 @@ else
 	"$dxc" -T ps_6_5 -E ps_gbuf    -Fo "$cso_dir/rt_ps_gbuf.cso"    "$here/rt_hybrid_gbuf.hlsl" > /dev/null
 	"$dxc" -T lib_6_3 -Fo "$cso_dir/rt_lib_hybrid.cso"    "$here/rt_hybrid_rt.hlsl" > /dev/null
 	"$dxc" -T cs_6_5 -E cs_denoise -Fo "$cso_dir/rt_cs_denoise.cso" "$here/rt_hybrid_denoise.hlsl" > /dev/null
+	"$dxc" -T lib_6_3 -Fo "$cso_dir/rt_lib_loops.cso"   "$here/rt_loops.hlsl" > /dev/null
+	"$dxc" -T lib_6_6 -Fo "$cso_dir/rt_lib_sm66.cso"    "$here/rt_sm66.hlsl" > /dev/null
+	"$dxc" -T lib_6_5 -Fo "$cso_dir/rt_lib_sm65.cso"    "$here/rt_sm65.hlsl" > /dev/null
+	"$dxc" -T lib_6_3 -Fo "$cso_dir/rt_lib_review.cso"  "$here/rt_review_misc.hlsl" > /dev/null
+	"$dxc" -T cs_6_5 -E cs_ind_gen1 -Fo "$cso_dir/rt_cs_ind_gen1.cso" "$here/rt_ind_gen.hlsl" > /dev/null
+	"$dxc" -T cs_6_5 -E cs_ind_gen2 -Fo "$cso_dir/rt_cs_ind_gen2.cso" "$here/rt_ind_gen.hlsl" > /dev/null
+	"$dxc" -T lib_6_3 -Fo "$cso_dir/rt_lib_null_as.cso" "$here/rt_null_as.hlsl" > /dev/null
+	"$dxc" -T cs_6_5 -E cs_rq_null -DNULL_AS_CS -Fo "$cso_dir/rt_cs_rq_null.cso" "$here/rt_null_as.hlsl" > /dev/null
 fi
 
 python3 "$here/pack_headers.py" "$cso_dir" "$here"

@@ -31,6 +31,14 @@ if not exist "%OUT%" mkdir "%OUT%"
 "%DXC%" -T ps_6_5 -E ps_gbuf    -Fo "%OUT%\rt_ps_gbuf.cso"       "%HERE%rt_hybrid_gbuf.hlsl"    || exit /b 1
 "%DXC%" -T lib_6_3 -Fo "%OUT%\rt_lib_hybrid.cso"    "%HERE%rt_hybrid_rt.hlsl" || exit /b 1
 "%DXC%" -T cs_6_5 -E cs_denoise -Fo "%OUT%\rt_cs_denoise.cso"    "%HERE%rt_hybrid_denoise.hlsl" || exit /b 1
+"%DXC%" -T lib_6_3 -Fo "%OUT%\rt_lib_loops.cso"     "%HERE%rt_loops.hlsl"       || exit /b 1
+"%DXC%" -T lib_6_6 -Fo "%OUT%\rt_lib_sm66.cso"      "%HERE%rt_sm66.hlsl"        || exit /b 1
+"%DXC%" -T lib_6_5 -Fo "%OUT%\rt_lib_sm65.cso"      "%HERE%rt_sm65.hlsl"        || exit /b 1
+"%DXC%" -T lib_6_3 -Fo "%OUT%\rt_lib_review.cso"    "%HERE%rt_review_misc.hlsl" || exit /b 1
+"%DXC%" -T cs_6_5 -E cs_ind_gen1 -Fo "%OUT%\rt_cs_ind_gen1.cso" "%HERE%rt_ind_gen.hlsl" || exit /b 1
+"%DXC%" -T cs_6_5 -E cs_ind_gen2 -Fo "%OUT%\rt_cs_ind_gen2.cso" "%HERE%rt_ind_gen.hlsl" || exit /b 1
+"%DXC%" -T lib_6_3 -Fo "%OUT%\rt_lib_null_as.cso"   "%HERE%rt_null_as.hlsl"     || exit /b 1
+"%DXC%" -T cs_6_5 -E cs_rq_null -DNULL_AS_CS -Fo "%OUT%\rt_cs_rq_null.cso" "%HERE%rt_null_as.hlsl" || exit /b 1
 
-echo OK: all 17 DXIL blobs compiled into %OUT%
+echo OK: all 25 DXIL blobs compiled into %OUT%
 exit /b 0
