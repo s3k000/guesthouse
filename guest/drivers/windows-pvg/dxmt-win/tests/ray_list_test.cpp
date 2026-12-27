@@ -15,6 +15,7 @@ inline WMTResourceOptions operator|(WMTResourceOptions a, WMTResourceOptions b) 
 #include "airconv_public.h"
 #include <array>
 #include <cassert>
+#include <chrono>
 #include <cstdio>
 #include <deque>
 #include <map>
@@ -257,7 +258,10 @@ struct BufferAllocation {
   uint64_t gpuAddress() const { return uint64_t(data); }
   obj_handle_t buffer() const { return uint64_t(data); }
   uint64_t length() const { return bytes; }
+  struct Flags { bool test(int) const { return false; } };
+  Flags flags() const { return {}; }
 };
+struct BufferAllocationFlag { static constexpr int CpuInvisible = 1; };
 struct MTLD3D12Resource : ID3D12Resource { BufferAllocation *buffer = nullptr; };
 struct PassBindingSnapshot;
 struct PassResourceNode;
@@ -281,6 +285,7 @@ struct MTLD3D12Device {
   WMT::ComputePipelineState GetHelperKernel(const char *) { return {kAsk}; }
   DXRKernels<Com<ID3D12PipelineState>> &GetRayKernels() { return kernels; }
   uint64_t GetLockTableAddress() { return 5; }
+  BufferAllocation *LookupBufferByVA(uint64_t, uint64_t, uint64_t *) { return nullptr; }
   MTLD3D12Device &GetMTLDevice() { return *this; }
   WMT::Buffer
   newBuffer(WMTBufferInfo &info) {
@@ -343,6 +348,11 @@ struct Allocator {
   void NoteRays(const uint32_t *p) { foreign.push_back(p); }
 };
 
+static uint32_t
+GetEnvironmentVariableA(const char *, char *value, size_t) {
+  value[0] = '1';
+  return 1;
+}
 enum class DirtyState { ComputeRootArguments, ComputeRootSignature, ComputePipelineState };
 struct List {
   MTLD3D12Device *device_;
