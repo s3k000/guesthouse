@@ -59,5 +59,10 @@ if len(sys.argv) > 3:
                           '-I', dxmt / 'airconv', here / 'ray_list_test.cpp', '-x', 'ir', out / 'ray-list.ll', '-o', out / 'ray-list'],
                    check=True)
     tests.append('ray-list')
+    (out / 'queue-thread.inc').write_text(cut(source['d3d12_command_queue.cpp'], '  void\n  CommandBufferWaitingThread()', '  struct CommittingScope {'))
+    for san in ('address,undefined', 'thread'):
+        name = 'queue-slots-' + san.split(',')[0]
+        subprocess.run(cxx[:-1] + ['-fsanitize=' + san, '-std=c++20', '-Wno-unused-value', '-I', out, here / 'queue_slots_test.cpp', '-o', out / name], check=True)
+        tests.append(name)
 bad = [t for t in tests if subprocess.run([(out / t).resolve()], timeout=60).returncode]
 sys.exit(bool(bad))

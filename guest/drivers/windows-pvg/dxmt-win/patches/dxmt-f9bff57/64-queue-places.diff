@@ -1,0 +1,54 @@
+diff --git a/src/d3d12/d3d12_command_queue.cpp b/src/d3d12/d3d12_command_queue.cpp
+index f67064b..baf65eb 100644
+--- a/src/d3d12/d3d12_command_queue.cpp
++++ b/src/d3d12/d3d12_command_queue.cpp
+@@ -298,17 +298,26 @@ class MTLD3D12CommandQueueImpl : public MTLD3D12Pageable<MTLD3D12CommandQueue, I
+         queue(queue),
+         lock(queue->mutex_commit_),
+         seq(queue->inflight_cmdbuf_seq_.load(std::memory_order_relaxed)),
+-        inflight(&queue->inflight_cmdbuf_pool_[seq % kCommandQueueSize]),
+         pool(WMT::MakeAutoreleasePool()) {
+-      inflight->cmdbuf = queue->queue_.commandBuffer();
++      Begin();
+     };
+
++    // Waits for a free place. Under the lock: the thread that waited outside
++    // could find it taken again.
++    void
++    Begin() {
++      queue->inflight_cmdbuf_count_.wait(kCommandQueueSize, std::memory_order_acquire);
++      inflight = &queue->inflight_cmdbuf_pool_[seq % kCommandQueueSize];
++      inflight->cmdbuf = queue->queue_.commandBuffer();
++    }
++
++    // Counted before the waiting thread hears of it, which counts it down.
+     void
+     Commit() {
+       inflight->cmdbuf.commit();
++      queue->inflight_cmdbuf_count_.fetch_add(1, std::memory_order_relaxed);
+       queue->inflight_cmdbuf_seq_.fetch_add(1, std::memory_order_release);
+       queue->inflight_cmdbuf_seq_.notify_one();
+-      queue->inflight_cmdbuf_count_.fetch_add(1, std::memory_order_relaxed);
+     }
+
+     // Hands over what is encoded and goes on in another command buffer, with
+@@ -316,9 +325,8 @@ class MTLD3D12CommandQueueImpl : public MTLD3D12Pageable<MTLD3D12CommandQueue, I
+     void
+     Turn() {
+       Commit();
+-      queue->inflight_cmdbuf_count_.wait(kCommandQueueSize, std::memory_order_acquire);
+-      inflight = &queue->inflight_cmdbuf_pool_[++seq % kCommandQueueSize];
+-      inflight->cmdbuf = queue->queue_.commandBuffer();
++      ++seq;
++      Begin();
+     }
+
+     ~CommittingScope() {
+@@ -328,7 +336,6 @@ class MTLD3D12CommandQueueImpl : public MTLD3D12Pageable<MTLD3D12CommandQueue, I
+
+   CommittingScope
+   StartCommitting() {
+-    inflight_cmdbuf_count_.wait(kCommandQueueSize, std::memory_order_acquire);
+     return CommittingScope(this);
+   }
+
