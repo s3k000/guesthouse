@@ -11,7 +11,7 @@ out=$(cd "$2" && pwd)
 cc=${HOST_CC:-/usr/bin/clang}
 cxx=${HOST_CXX:-/usr/bin/clang++}
 
-for name in plan wire rdat; do
+for name in plan wire rdat association; do
     "$cc" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
         -I"$tests/.." -I"$tests/../../ruxnwddm" "$tests/dxr_${name}_test.c" -o "$out/$name"
     "$out/$name"

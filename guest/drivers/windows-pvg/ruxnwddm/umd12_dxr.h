@@ -9,6 +9,8 @@ typedef D3D12DDIARG_CREATE_STATE_OBJECT_0054 RT_CREATE;
 typedef D3D12DDIARG_ADD_TO_STATE_OBJECT_0072 RT_ADD;
 typedef D3D12DDI_HRTSTATEOBJECT_0054 RT_RUNTIME;
 
+#include "umd12_dxr_association.h"
+
 typedef struct {
 	ID3D12StateObject *object;
 	ID3D12StateObjectProperties *properties;
@@ -146,9 +148,11 @@ static HRESULT rt_create(UMD12_DEVICE *dev, const RT_CREATE *args, RT_STATE *bas
 				if (!target || target->Type != D3D12DDI_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE)
 					continue;
 				UINT k = 0;
-				while (k < args->NumSubobjects && &src[k] != target)
-					++k;
-				if (k == args->NumSubobjects) {
+				enum rt_association assoc = rt_association_index(src, args->NumSubobjects, target,
+										  base != NULL, &k);
+				if (assoc == RT_ASSOC_INHERITED)
+					continue;
+				if (assoc == RT_ASSOC_INVALID) {
 					hr = E_INVALIDARG;
 					goto done;
 				}
@@ -181,6 +185,9 @@ static HRESULT rt_create(UMD12_DEVICE *dev, const RT_CREATE *args, RT_STATE *bas
 		}
 	}
 done:
+	if (FAILED(hr))
+		umd_logf("umd12 DXR state object failed hr=0x%08lx subobjects=%u grow=%u",
+			 (ULONG64)(ULONG)hr, (ULONG64)count, (ULONG64)(base != NULL));
 	for (UINT i = 0; i < count; ++i)
 		umd_free(data[i].container);
 	umd_free(data);
