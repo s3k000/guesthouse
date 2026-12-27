@@ -335,12 +335,12 @@ static void answers_lost(void)
 	mac_forgets = true;
 	begin();
 	check(!new_buffer(7u << 20, false), "memory without an answer");
-	within(12000, "7 MiB of its own");
+	within(24000, "7 MiB of its own");	// 8 s, and time for the stand-in
 	for (int i = 0; i < AT_ONCE; i++)
 		t[i] = start(stream_memory, NULL);
 	for (int i = 0; i < AT_ONCE; i++)
 		pthread_join(t[i], NULL);
-	within(12000, "threads that need the same");
+	within(24000, "threads that need the same");	// 48 s in turn
 	check(!RuxnKosmGpuLost(), "lost for one answer");
 	mac_forgets = false;
 	stream_memory(NULL);	// the next one tries again

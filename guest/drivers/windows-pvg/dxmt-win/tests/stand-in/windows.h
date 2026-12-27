@@ -65,7 +65,9 @@ static inline void LeaveCriticalSection(CRITICAL_SECTION *c)
 }
 
 extern _Atomic unsigned stand_in_scale;
-extern _Atomic unsigned stand_in_patience;	// this much longer lasts a short look, for a slow test
+// This much longer lasts a short look, for a slow test. Defined here, so that
+// another stand-in for the Mac need not know of it.
+__attribute__((weak)) _Atomic unsigned stand_in_patience = 1;
 typedef pthread_rwlock_t SRWLOCK;
 #define SRWLOCK_INIT PTHREAD_RWLOCK_INITIALIZER
 #define AcquireSRWLockExclusive(l) ((void)pthread_rwlock_wrlock(l))
