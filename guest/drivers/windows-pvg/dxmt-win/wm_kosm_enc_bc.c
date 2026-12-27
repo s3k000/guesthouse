@@ -94,16 +94,6 @@ static void blit_hazard_sync(struct wm_kosm_enc *e, uint32_t r0, uint32_t w0)
 				     KOSM_MTL_STAGE_BLIT, KOSM_MTL_STAGE_BLIT);
 }
 
-// The array slices of a level, a cube's faces among them. A volume has one.
-static uint32_t tex_slices(const struct WMTTextureInfo *t)
-{
-	uint32_t n = t->array_length ? t->array_length : 1u;
-
-	if (t->type == WMTTextureType3D)
-		return 1;
-	return t->type == WMTTextureTypeCube || t->type == WMTTextureTypeCubeArray ? n * 6u : n;
-}
-
 static uint32_t tex_depth(const struct WMTTextureInfo *t, uint32_t level)
 {
 	uint32_t d = t->type == WMTTextureType3D ? t->depth >> level : 1u;
@@ -302,14 +292,16 @@ static const struct wmtcmd_base *handle_blit_cmd(struct wm_kosm_enc *e, const st
 		if (!wm_kosm_lookup_tex_meta(c->src, &sid, &s_levels, &sinfo) ||
 		    !wm_kosm_lookup_tex_meta(c->dst, &did, &d_levels, &dinfo))
 			break;
-		// The helper refuses a blit of several samples, and with it the context.
-		if (sinfo.sample_count > 1 || dinfo.sample_count > 1)
+		// What Direct3D does not allow, and several samples. The helper would
+		// refuse the record, and with it the context.
+		if (sid == did || sinfo.width != dinfo.width || sinfo.height != dinfo.height ||
+		    sinfo.sample_count > 1 || dinfo.sample_count > 1)
 			break;
 		wm_kosm_cb_note_surface(cb, wm_kosm_tex_surface_token(c->src), false);
 		wm_kosm_cb_note_surface(cb, wm_kosm_tex_surface_token(c->dst), true);
 		blit_hazard_sync(e, (uint32_t)c->src, (uint32_t)c->dst);
 		uint32_t lvls = s_levels < d_levels ? s_levels : d_levels;
-		uint32_t s_slices = tex_slices(&sinfo), d_slices = tex_slices(&dinfo);
+		uint32_t s_slices = wm_kosm_tex_slices(&sinfo), d_slices = wm_kosm_tex_slices(&dinfo);
 		uint32_t slices = s_slices < d_slices ? s_slices : d_slices;
 		if (!lvls)
 			lvls = 1;

@@ -78,6 +78,7 @@ static void wm_kosm_stream_emit_obj(struct wm_kosm_cb *cb, uint32_t op, uint32_t
 static void wm_kosm_stream_emit_hdr(struct wm_kosm_cb *cb, uint32_t op, uint32_t arg) { abort(); }
 static uint32_t wm_kosm_resolve_fence(void) { abort(); }
 static void wm_kosm_fail_cb(struct wm_kosm_cb *cb, const char *why) { abort(); }
+#include "slices.inc"
 #include "blit.inc"
 
 static bool volume(const struct texture *t) { return t->info.type == WMTTextureType3D; }
@@ -85,9 +86,14 @@ static uint32_t side(uint32_t n, uint32_t level) { return n >> level ? n >> leve
 static uint32_t blocks(uint32_t n, uint32_t level, uint32_t b) { return (side(n, level) + b - 1) / b; }
 static uint32_t slices(const struct texture *t)
 {
-	bool cube = t->info.type == WMTTextureTypeCube || t->info.type == WMTTextureTypeCubeArray;
-
-	return volume(t) ? 1 : t->info.array_length * (cube ? 6 : 1);
+	// What send_create_texture asks the Mac for: a plain cube has 6 faces and a
+	// plain texture 1 slice, whatever its array_length says.
+	switch (t->info.type) {
+	case WMTTextureTypeCube: return 6;
+	case WMTTextureTypeCubeArray: return t->info.array_length * 6;
+	case WMTTextureType1DArray: case WMTTextureType2DArray: return t->info.array_length;
+	default: return 1;
+	}
 }
 static bool planar(const struct texture *t) { return t->info.pixel_format == WMTPixelFormatDepth32Float_Stencil8; }
 
@@ -180,6 +186,8 @@ int main(void)
 	check("one slice, 7 levels", rgba, WMTTextureType2D, 64, 33, 1, 1, 7);
 	check("5 slices of 7 levels", rgba, WMTTextureType2DArray, 64, 33, 1, 5, 7);
 	check("a cube", rgba, WMTTextureTypeCube, 32, 32, 1, 1, 6);
+	check("a cube of 6 slices, as its view says it", rgba, WMTTextureTypeCube, 32, 32, 1, 6, 6);
+	check("a plain texture with an array length", rgba, WMTTextureType2D, 32, 32, 1, 3, 2);
 	check("two cubes", rgba, WMTTextureTypeCubeArray, 32, 32, 1, 2, 6);
 	check("a volume, 12 deep, 6 levels", rgba, WMTTextureType3D, 37, 21, 12, 1, 6);
 	check("a volume deeper than wide", rgba, WMTTextureType3D, 2, 3, 12, 1, 4);
@@ -193,6 +201,14 @@ int main(void)
 	result("several samples send nothing", !encode(&c));
 
 	src.info.sample_count = dst.info.sample_count = 1;
+	dst.info.width /= 2;
+	result("a narrower destination sends nothing", !encode(&c));
+	dst.info.width = src.info.width, dst.info.height /= 2;
+	result("a lower destination sends nothing", !encode(&c));
+	dst.info.height = src.info.height;
+	c.dst = 1;
+	result("a copy onto itself sends nothing", !encode(&c));
+	c.dst = 2;
 	fail_after = 2 * sizeof(struct kosm_s_copy_texture);
 	result("a full stream ends the copy", encode(&c) == 2);
 	fail_after = ~0u;

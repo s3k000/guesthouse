@@ -230,6 +230,7 @@ void wm_rt_free_buffer(struct wm_kosm_obj *k, uint64_t after);
 obj_handle_t wm_kosm_destroy_object(obj_handle_t h);
 uint32_t wm_kosm_bpp(uint32_t fmt);
 uint32_t wm_kosm_bc_bytes(uint32_t fmt);
+uint32_t wm_kosm_tex_slices(const struct WMTTextureInfo *info);
 void wm_kosm_priv_free_deferred(uint32_t heap_id, uint32_t offset, uint32_t len,
 				uint32_t buf_id, uint64_t after_commit);
 bool wm_kosm_placed_return(const struct wm_kosm_obj *k, uint64_t after);
