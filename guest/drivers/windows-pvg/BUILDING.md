@@ -396,6 +396,15 @@ verifier looks at what comes out. Metal's own compiler has no part in it.
 It uses the shaders in `sm6/`. SHADERS is a folder of a program's instead, as
 `RUXNUMD_SHADER_DUMP` writes them, its root signatures too.
 
+## Tessellation with a geometry shader
+
+Direct3D 12 refuses to make a pipeline that has both. For work on a program
+that needs one, `RUXN_LEAVE_OUT_GEO_TESS=1` in its environment gives it a
+pipeline whose draws do nothing, and the log says so once. It is off for
+everybody else: a missing picture must not look like a finished driver.
+
+    python3 dxmt-win/tests/left-out.py ROOT/build/dxmt-win/src OUT
+
 ## Copies and volume views in Windows
 
 `slices.exe` copies whole arrays, cubes, volumes and block formats, copies
