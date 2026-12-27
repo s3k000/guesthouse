@@ -374,6 +374,21 @@ The test counts increments for each of 4096 pixels. A pixel shader under
 mask or sample zero rejected by early depth testing. A shader reading
 `SV_SampleIndex` should increment four times under full coverage.
 
+With a host that offers 8x MSAA, also run the D3D12 environment probe
+check. It requires a device with eight samples on R11G11B10_FLOAT and
+D16_UNORM. The five draws include a mask selecting only sample 7, early
+depth rejection of sample 0, explicit sample frequency, coverage and a
+color resolve of face zero from a six-face target. All 4096 resolved
+pixels must be white.
+
+    ps_uav.exe warp 12 probe
+    ps_uav.exe dxmt 12 probe
+    ps_uav.exe system 12 probe
+
+Kosmodrom protocol 1.3 and newer report the available sample counts on
+the device page. D3D12 intersects those counts with the existing format
+families. The installed D3D11 driver keeps its previous 2x and 4x limits.
+
 On Apple GPUs the first covered sample performs the memory writes.
 An atomic's original value is available to that sample. Other samples
 cannot recover it for subsequent color calculations. Rasterizer ordered
