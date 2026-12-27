@@ -30,6 +30,8 @@
 #define MOST_SLABS		256u
 #define MOST_FREE_BLOCKS	1024u
 #define RING_LOOK_MS		10u
+// Larger regions the Mac may map on a thread of its own (from 8 MiB on, now).
+#define REGION_AT_ONCE		(4u << 20)
 
 struct slab_block {
 	uint32_t offset;
@@ -643,7 +645,7 @@ bool wm_kosm_bind_event(uint32_t slot, uint64_t value, HANDLE win32_event)
 	return pvg_kmt_kosm_escape(RUXNWDDM_ESCAPE_KOSM_EVENT_BIND, &b, sizeof(b), &st);
 }
 
-static bool wait_region_ready(uint32_t reg_id, uint32_t serial,
+static bool wait_region_ready(uint32_t reg_id, uint32_t serial, uint64_t size,
 			      const struct kosm_region_slot **slot_out)
 {
 	const struct kosm_region_slot *slot;
@@ -668,9 +670,13 @@ static bool wait_region_ready(uint32_t reg_id, uint32_t serial,
 		if (wm_kosm_gpu_lost())
 			return false;
 		// The request went through the kernel's ring. The helper sleeps
-		// only when that is read; else it is busy, maybe for another program.
-		if (wm_reply_late(&reply, GetTickCount64(), __atomic_load_n(&dp->helper_sleeping, __ATOMIC_ACQUIRE),
-				  wm_kosm_timeout_ms())) {
+		// only when that is read, and then a small region is there. A
+		// large one it still maps, or it is busy, maybe for another program.
+		bool due = size <= REGION_AT_ONCE && __atomic_load_n(&dp->helper_sleeping, __ATOMIC_ACQUIRE);
+
+		if (wm_reply_late(&reply, GetTickCount64(), due, wm_kosm_timeout_ms())) {
+			if (reply.busy_ms >= WM_HELPER_LIMIT_MS)
+				__atomic_store_n(&gpu_lost, 1, __ATOMIC_RELEASE);
 			pvg_log("FAILED: kosm wait_region_ready reg=%u: no answer, the Mac idle for %llu ms and busy for %llu ms",
 				reg_id, (unsigned long long)reply.due_ms, (unsigned long long)reply.busy_ms);
 			return false;
@@ -695,8 +701,9 @@ static bool region_new(struct ruxnwddm_escape_kosm_region *reg, const char *what
 			(unsigned long long)reg->surface_token, (unsigned long)st);
 		return false;
 	}
+	uint64_t size = reg->kind == KOSM_REGION_GUEST ? reg->size : 0;
 	unsigned held = wm_kosm_let_go();
-	bool ok = wait_region_ready(reg->region, reg->serial, &slot);
+	bool ok = wait_region_ready(reg->region, reg->serial, size, &slot);
 
 	wm_kosm_take_again(held);
 	if (ok && slot->status == KOSM_ERR_NONE) {

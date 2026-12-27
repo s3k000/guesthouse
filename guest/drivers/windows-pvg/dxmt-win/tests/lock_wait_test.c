@@ -17,6 +17,7 @@
 bool RuxnKosmGpuLost(void);
 
 static obj_handle_t queue, event;
+static unsigned half;	// of a long scene
 static _Atomic unsigned bad;
 
 static void check(bool ok, const char *what)
@@ -232,6 +233,55 @@ static void creates_wait_for_a_busy_mac(void)
 	}
 	pthread_join(t[0], NULL);
 	pthread_join(t[1], NULL);
+}
+
+static void *new_large(void *arg)
+{
+	obj_handle_t b = new_buffer(20u << 20, false);
+
+	check(!b == !arg, arg ? "no large buffer" : "a buffer of a Mac that hangs");
+	NSObject_release(b);
+	return NULL;
+}
+
+// The Mac maps large memory on a thread of its own, and seems idle.
+static void large_memory(void)
+{
+	NSObject_release(new_buffer(1000, false));	// its memory is large, too, and stays
+	NSObject_release(commit(0));
+	mac_check_quiet();
+	mac_map_ms = 60000;
+	uint64_t start_ms = GetTickCount64();
+	pthread_t t = start(new_large, (void *)1);
+
+	Sleep(2000);
+	begin();
+	for (unsigned i = 0; i < 8 && !bad; i++) {
+		MTLSharedEvent_signaledValue(event);
+		at_once("reading a fence");
+		NSObject_release(new_buffer(100000, false));
+		at_once("a small buffer");
+		NSObject_release(commit(0));
+		at_once("a commit");
+		Sleep(500);
+	}
+	pthread_join(t, NULL);
+	check(GetTickCount64() - start_ms >= 60000, "mapped too early");
+}
+
+// It never ends: one long wait, and no second one.
+static void large_memory_never(void)
+{
+	stand_in_scale = 200;
+	mac_map_ms = 100000000;
+	uint64_t start_ms = GetTickCount64();
+
+	new_large(NULL);
+	check(GetTickCount64() - start_ms >= 600000, "given up early");
+	begin();
+	new_large(NULL);
+	within(20000, "a buffer after that");
+	check(RuxnKosmGpuLost(), "not lost");
 }
 
 // The ring is full, and threads that would commit wait for room in it.
@@ -474,6 +524,7 @@ static void everything_at_once(void)
 
 	while (GetTickCount64() < end && !bad) {
 		mac_build_ms = next(&seed) % 3 ? 0 : next(&seed) % 2000;
+		mac_map_ms = next(&seed) % 1000;
 		if (!(next(&seed) % 4))
 			mac_blocked = GetTickCount64() + next(&seed) % 2000;
 		Sleep(500);
@@ -537,7 +588,7 @@ static void *structures(void *arg)
 {
 	uint32_t seed = (uint32_t)(uintptr_t)arg * 7919;
 
-	for (unsigned i = 0; i < 1500 && !bad; i++)
+	for (unsigned i = 0; i < 750 && !bad; i++)
 		build_structures(&seed, shared_as, shared_gpu);
 	return NULL;
 }
@@ -551,7 +602,7 @@ static void structures_replaced(void)
 	shared_gpu = info.gpu_address + (-info.gpu_address & 255);
 	check(RuxnKosmHasRaytracing(), "no ray tracing");
 	for (uintptr_t i = 0; i < AT_ONCE; i++)
-		t[i] = start(structures, (void *)(i + 1));
+		t[i] = start(structures, (void *)(i + 1 + half * AT_ONCE));
 	for (unsigned i = 0; i < AT_ONCE; i++)
 		pthread_join(t[i], NULL);
 }
@@ -563,7 +614,7 @@ static void *views(void *arg)
 	uint32_t seed = (uint32_t)(uintptr_t)arg * 7919;
 	uint64_t apart = ((heaps[0].gpu >> 32) - (heaps[1].gpu >> 32)) * 2654435761u;
 
-	for (unsigned i = 0; i < 20000 && !bad; i++) {
+	for (unsigned i = 0; i < 10000 && !bad; i++) {
 		unsigned n = next(&seed) % 2;
 		uint64_t at = ((next(&seed) % 2 + n * apart) & 1023) * 65536;
 		struct WMTBufferInfo b = { .length = 4096 << next(&seed) % 2 };
@@ -588,24 +639,28 @@ static void views_kept(void)
 		heaps[i].gpu = whole.gpu_address;
 	}
 	for (uintptr_t i = 0; i < AT_ONCE; i++)
-		t[i] = start(views, (void *)(i + 1));
+		t[i] = start(views, (void *)(i + 1 + half * AT_ONCE));
 	for (unsigned i = 0; i < AT_ONCE; i++)
 		pthread_join(t[i], NULL);
 }
 
 int main(int argc, char **argv)
 {
-	static const struct { const char *name; void (*run)(void); bool lost; const char *keep; } scenes[] = {
+	static const struct { const char *name; void (*run)(void); bool lost; const char *keep; unsigned half; } scenes[] = {
 		{ "120 s of a build, shaders pile up behind it", shaders_behind_a_build },
 		{ "120 s of a build, a texture is read", readback_behind_a_build },
 		{ "120 s of a build, 12000 textures go", much_freed_behind_a_build },
 		{ "the Mac reads nothing for 60 s", creates_wait_for_a_busy_mac },
+		{ "large memory takes 60 s", large_memory },
+		{ "large memory never comes", large_memory_never, true },
 		{ "a full ring for 60 s", full_ring },
 		{ "the Mac's helper hangs", mac_that_hangs, true },
 		{ "threads that need new shared memory at once", slabs_at_once },
 		{ "threads that need new private memory at once", private_slabs_at_once },
 		{ "threads that replace each other's structures", structures_replaced },
+		{ "the same, second half", structures_replaced, false, NULL, 1 },
 		{ "views of two heaps in one place of the table", views_kept, false, "2" },
+		{ "the same, second half", views_kept, false, "2", 1 },
 		{ "textures over bytes that go with them", textures_over_bytes },
 		{ "everything at once", everything_at_once },
 	};
@@ -622,6 +677,7 @@ int main(int argc, char **argv)
 			alarm(60);
 			if (scenes[i].keep)
 				setenv("RUXN_PLACED_BUFFERS", scenes[i].keep, 1);
+			half = scenes[i].half;
 			mac_start();
 			queue = MTLDevice_newCommandQueue(0, 64);
 			event = MTLDevice_newSharedEvent(0);

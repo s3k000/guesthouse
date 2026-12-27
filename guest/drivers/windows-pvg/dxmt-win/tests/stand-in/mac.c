@@ -13,7 +13,7 @@
 #define MOST_IDS (1u << 20)
 #define WORK 65536u
 
-_Atomic unsigned stand_in_scale = 40, mac_build_ms, mac_faults, mac_commits, mac_pipelines, mac_libraries, mac_regions, log_failed;
+_Atomic unsigned stand_in_scale = 40, mac_build_ms, mac_map_ms, mac_faults, mac_commits, mac_pipelines, mac_libraries, mac_regions, log_failed;
 _Atomic uint64_t mac_blocked;
 _Atomic bool mac_hangs;
 
@@ -67,7 +67,7 @@ static struct kosm_device_page *page;
 static struct kosm_ctx_header *hdr;
 static uint8_t *block;
 
-static struct { uint8_t *va; uint64_t size; uint32_t serial; unsigned textures; bool live, asked; } regions[REGIONS];
+static struct { uint8_t *va; uint64_t size; uint32_t serial; unsigned textures; uint64_t mapped; bool live, asked; } regions[REGIONS];
 static pthread_mutex_t region_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct { _Atomic(int *) event; uint32_t slot; uint64_t value; } binds[1024];
 
@@ -297,7 +297,7 @@ static void finish(const struct work *w)
 
 static bool pass(void)
 {
-	bool busy = false;
+	bool busy = false, mapping = false;
 	uint64_t now = GetTickCount64(), head, tail = hdr->ring_tail;
 
 	if (now >= mac_blocked) {
@@ -308,6 +308,13 @@ static bool pass(void)
 
 			if (!regions[i].asked)
 				continue;
+			// Beside the ring, which then rests, as this program's records may name it.
+			if (regions[i].size >= 8u << 20 && !regions[i].mapped)
+				regions[i].mapped = now + mac_map_ms;
+			if (regions[i].mapped > now) {
+				mapping = true;
+				continue;
+			}
 			regions[i].asked = false;
 			s->gpu_base = ((uint64_t)MOST_IDS + i) << 32;
 			s->status = 0;
@@ -316,7 +323,7 @@ static bool pass(void)
 			busy = true;
 		}
 		pthread_mutex_unlock(&region_lock);
-		while (tail < head) {
+		while (tail < head && !mapping) {
 			const uint32_t *rec = (const void *)(block + hdr->ring_offset + tail % hdr->ring_size);
 			uint32_t words = kosm_hdr_words(rec[0]), copy[256];
 
@@ -419,6 +426,7 @@ bool pvg_kmt_kosm_escape(unsigned command, void *buf, unsigned size, LONG *statu
 		if (i < REGIONS) {
 			regions[i].va = malloc(r->size);
 			regions[i].size = r->size;
+			regions[i].mapped = 0;
 			regions[i].live = regions[i].asked = true;
 			mac_regions++;
 			r->serial = ++regions[i].serial;

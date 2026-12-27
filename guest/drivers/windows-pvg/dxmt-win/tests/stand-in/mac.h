@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 extern _Atomic unsigned mac_build_ms;	// how long the next pipelines take
+extern _Atomic unsigned mac_map_ms;	// how long it maps 8 MiB or more. It sleeps meanwhile
 extern _Atomic uint64_t mac_blocked;	// reads nothing until this time, as in a slow library
 extern _Atomic bool mac_hangs;		// for ever
 extern _Atomic unsigned mac_faults, mac_commits, mac_pipelines, mac_libraries;
