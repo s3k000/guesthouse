@@ -20,13 +20,13 @@ const struct kosm_rt_caps *wm_rt_caps(void)
 	return rt->bytes >= sizeof(*rt) && !rt->flags ? rt : NULL;
 }
 
-// The adapter's kernel caps only contain the first feature word.
-// RT v2 storage and fragment queries are separate bits in features2.
+// Both the inner device and the DDI can ask. Require the negotiated
+// query protocol as well as storage and fragment support in features2.
 WINEMETAL_API bool RuxnKosmHasRaytracing(void)
 {
 	EnterCriticalSection(&lock);
 	const struct kosm_device_page *page = wm_open_device() ? wm_kosm_device_page() : NULL;
-	bool ok = page && (page->caps.features2 & KOSM_FEATURE2_RT_RENDER) && wm_rt_caps();
+	bool ok = page && wm_kosm_has_ray_query() && (page->caps.features2 & KOSM_FEATURE2_RT_RENDER) && wm_rt_caps();
 	if (ok)
 		wm_rt_enable_tracking();
 	LeaveCriticalSection(&lock);

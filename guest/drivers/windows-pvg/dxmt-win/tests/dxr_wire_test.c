@@ -45,6 +45,8 @@ static uint64_t retired_after, completed, query_value;
 static uint64_t wm_kosm_completed(void) { return completed; }
 
 static bool wm_open_device(void) { return true; }
+static bool query_supported;
+static bool wm_kosm_has_ray_query(void) { return query_supported; }
 static const struct kosm_device_page *wm_kosm_device_page(void) { return &page.dp; }
 static uint32_t wm_kosm_next_serial(void) { return 7; }
 static uint32_t wm_kosm_alloc_id(bool low) { (void)low; assert(ids + 1 < MAX_IDS); return ++ids; }
@@ -218,11 +220,15 @@ int main(void)
 	struct pvg_rt_sizes sizes;
 	assert(!RuxnKosmQueryAs2(&cmd.inputs, &sizes));
 	assert(!RuxnKosmHasRaytracing());
+	query_supported = true;
 	page.dp.caps.features2 = KOSM_FEATURE2_RT_RENDER;
 	assert(!RuxnKosmHasRaytracing());
 	page.dp.caps.features2 = KOSM_FEATURE2_RT_V2;
 	assert(!RuxnKosmHasRaytracing());
 	page.dp.caps.features2 |= KOSM_FEATURE2_RT_RENDER;
+	query_supported = false;
+	assert(!RuxnKosmHasRaytracing());
+	query_supported = true;
 	unsigned before = lock_entries;
 	wm_rt_track_copy(1, 0, 1, 8192, 4096);
 	assert(lock_entries == before);
