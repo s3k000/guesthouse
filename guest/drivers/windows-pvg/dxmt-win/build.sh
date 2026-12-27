@@ -162,6 +162,16 @@ for name in $helper_names; do
 done
 python3 "$src/helpers/libraries.py" "$out/gen/helper_libraries.h" "$@"
 
+# Include the actual translator and its embedded helpers in the disk cache
+# key. A rebuild with a different helper library must not reuse stale AIR.
+airconv_lib=$root/.tools/airconv-win-arm64/lib/libairconv.a
+airconv_ec_lib=$root/.tools/airconv-win-arm64ec/lib/libairconv.a
+airconv_x86_lib=$root/.tools/airconv-win-x86/lib/libairconv.a
+set -- "$airconv_lib"
+if [ "$arm64x" = 1 ]; then set -- "$@" "$airconv_ec_lib"; fi
+if [ "$wow64" = 1 ]; then set -- "$@" "$airconv_x86_lib"; fi
+python3 "$src/helpers/compiler_id.py" "$@" > "$out/gen/air_compiler.h"
+
 wm_parts="winemetal_pvg wm_objects wm_resources wm_views wm_pipelines wm_commands wm_residency wm_heap"
 # shellcheck disable=SC2086,SC2046
 python3 "$src/gen_stubs.py" "$out/src/src/winemetal/winemetal.h" "$out/gen/stubs.c" \
@@ -196,7 +206,6 @@ for file in "$src/winemetal_pvg.c" "$src/wm_objects.c" "$src/wm_resources.c" "$s
 done
 # airconv, with its SM50* functions renamed airconv_SM50* so that
 # wm_shader.c's exports can stand in front of them.
-airconv_lib=$root/.tools/airconv-win-arm64/lib/libairconv.a
 llvm_lib=$root/.tools/llvm15-win-arm64/lib
 renames=
 for name in Initialize InitializeFoldedVertex InitializeFoldedVertexEx Destroy Compile GetCompiledBitcode DestroyBitcode GetErrorMessage FreeError \
@@ -219,7 +228,6 @@ llvm_lib_names="LLVMPasses LLVMTarget LLVMObjCARCOpts LLVMCoroutines LLVMipo
 	LLVMBitReader LLVMCore LLVMRemarks LLVMBitstreamReader LLVMBinaryFormat LLVMSupport
 	LLVMDemangle"
 if [ "$arm64x" = 1 ]; then
-	airconv_ec_lib=$root/.tools/airconv-win-arm64ec/lib/libairconv.a
 	llvm_lib_ec=$root/.tools/llvm15-win-arm64ec/lib
 	ec_renames=$renames
 	for name in Initialize InitializeFoldedVertex InitializeFoldedVertexEx Destroy Compile GetCompiledBitcode DestroyBitcode GetErrorMessage FreeError \
@@ -250,7 +258,6 @@ else
 		-lntdll -Wl,--out-implib,"$out/obj/libwinemetal.dll.a"
 fi
 if [ "$wow64" = 1 ]; then
-	airconv_x86_lib=$root/.tools/airconv-win-x86/lib/libairconv.a
 	llvm_lib_x86=$root/.tools/llvm15-win-x86/lib
 	x86_renames=
 	for name in Initialize InitializeFoldedVertex InitializeFoldedVertexEx Destroy Compile GetCompiledBitcode DestroyBitcode GetErrorMessage FreeError \
