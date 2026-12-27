@@ -5,7 +5,7 @@
 
 // The device's residency lock protects the index. Placed resources may
 // overlap, even at their first byte. Among equal bases prefer the newest
-// live allocation containing the requested byte.
+// live allocation containing the entire requested range.
 template<class Allocation>
 class PvgBufferRanges {
   std::multimap<uint64_t, Allocation *> ranges_;
@@ -25,12 +25,14 @@ public:
     }
   }
 
-  Allocation *lookup(uint64_t address, uint64_t &offset) const {
+  Allocation *lookup(uint64_t address, uint64_t &offset, uint64_t bytes = 1) const {
     auto it = ranges_.upper_bound(address);
     while (it != ranges_.begin()) {
       --it;
-      if (address - it->first < it->second->length()) {
-        offset = address - it->first;
+      const uint64_t start = address - it->first;
+      const uint64_t length = it->second->length();
+      if (start < length && bytes <= length - start) {
+        offset = start;
         return it->second;
       }
     }

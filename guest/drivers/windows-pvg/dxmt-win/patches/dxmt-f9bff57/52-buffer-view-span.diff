@@ -1,0 +1,61 @@
+diff --git a/src/d3d12/d3d12_command_list.cpp b/src/d3d12/d3d12_command_list.cpp
+index afd3da0..d086fc6 100644
+--- a/src/d3d12/d3d12_command_list.cpp
++++ b/src/d3d12/d3d12_command_list.cpp
+@@ -1822,9 +1822,11 @@ public:
+   };
+
+   void STDMETHODCALLTYPE
+   IASetIndexBuffer(const D3D12_INDEX_BUFFER_VIEW *pView) {
+-    auto index_buffer_allocation = pView ? device_->LookupBufferByVA(pView->BufferLocation, &index_offset) : nullptr;
++    // A placed alias may cover only the beginning of the index view.
++    auto index_buffer_allocation =
++        pView ? device_->LookupBufferByVA(pView->BufferLocation, pView->SizeInBytes, &index_offset) : nullptr;
+     if (index_buffer_allocation) {
+       index_buffer_address = pView->BufferLocation;
+       index_buffer = index_buffer_allocation->buffer();
+       index_buffer_bytes = pView->SizeInBytes;
+@@ -2832,9 +2834,9 @@ public:
+
+     auto [Mapped, Offset] = allocator_->AllocateGPUHeap(Count * sizeof(uint32_t), 16);
+     for (unsigned i = 0; i < Count; i++) {
+       uint64_t DstOffset;
+-      auto Dst = device_->LookupBufferByVA(pParams[i].Dest, &DstOffset);
++      auto Dst = device_->LookupBufferByVA(pParams[i].Dest, sizeof(uint32_t), &DstOffset);
+       if (!Dst)
+         continue;
+
+       reinterpret_cast<uint32_t *>(Mapped)[i] = pParams[i].Value;
+diff --git a/src/d3d12/d3d12_device.cpp b/src/d3d12/d3d12_device.cpp
+index 3b159fa..b8aa25e 100644
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -1472,11 +1472,11 @@ public:
+     return S_OK;
+   }
+
+   BufferAllocation *
+-  LookupBufferByVA(D3D12_GPU_VIRTUAL_ADDRESS VA, uint64_t *pOffset) {
++  LookupBufferByVA(D3D12_GPU_VIRTUAL_ADDRESS VA, uint64_t Bytes, uint64_t *pOffset) override {
+     std::unique_lock<dxmt::mutex> lock(residency_lock_);
+-    return interval_map_.lookup(VA, *pOffset);
++    return interval_map_.lookup(VA, *pOffset, Bytes);
+   }
+
+   obj_handle_t
+   LookupBufferByVAChecked(D3D12_GPU_VIRTUAL_ADDRESS VA) override {
+diff --git a/src/d3d12/d3d12_device.hpp b/src/d3d12/d3d12_device.hpp
+index 8fc6713..b2c7fba 100644
+--- a/src/d3d12/d3d12_device.hpp
++++ b/src/d3d12/d3d12_device.hpp
+@@ -268,9 +268,9 @@ public:
+   virtual HRESULT RegisterResidencyAndVA(BufferAllocation *allocation) = 0;
+
+   virtual HRESULT UnregisterResidencyAndVA(BufferAllocation *allocation) = 0;
+
+-  virtual BufferAllocation *LookupBufferByVA(D3D12_GPU_VIRTUAL_ADDRESS VA, uint64_t *pOffset) = 0;
++  virtual BufferAllocation *LookupBufferByVA(D3D12_GPU_VIRTUAL_ADDRESS VA, uint64_t Bytes, uint64_t *pOffset) = 0;
+
+   virtual obj_handle_t LookupBufferByVAChecked(D3D12_GPU_VIRTUAL_ADDRESS VA) = 0;
+
+   virtual void RegisterDescriptorHeapVA(uint64_t va, uint64_t length, MTLD3D12DescriptorHeap *heap) = 0;
