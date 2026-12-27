@@ -13,4 +13,10 @@
 #include "rt_shader_rt_ps_tonemap.h"
 #include "rt_shader_rt_lib_tex.h"
 #include "rt_shader_rt_lib_stress.h"
+#include "rt_shader_rt_lib_engine.h"
+#include "rt_shader_rt_lib_bigheap.h"
+#include "rt_shader_rt_vs_gbuf.h"
+#include "rt_shader_rt_ps_gbuf.h"
+#include "rt_shader_rt_lib_hybrid.h"
+#include "rt_shader_rt_cs_denoise.h"
 #endif

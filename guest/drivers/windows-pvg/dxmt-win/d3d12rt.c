@@ -584,11 +584,18 @@ static const struct case_entry g_cases[] = {
 	{ "rt_tex_sample",     case_rt_tex_sample,     true  },
 	{ "rt_async_multi",    case_rt_async_multi,    true  },
 	{ "rt_big_payload",    case_rt_big_payload,    true  },
+	{ "ue4_rhi_check",     case_ue4_rhi_check,     false },
+	{ "rt_add_mt",         case_rt_add_mt,         true  },
+	{ "rt_sbt_rewrite",    case_rt_sbt_rewrite,    true  },
+	{ "rt_stream_blas",    case_rt_stream_blas,    true  },
+	{ "rt_tlas_rebuild",   case_rt_tlas_rebuild,   true  },
+	{ "rt_big_heap",       case_rt_big_heap,       true  },
+	{ "rt_hybrid_frame",   case_rt_hybrid_frame,   true  },
 };
 
 static void print_usage(void)
 {
-	printf("usage: d3d12rt [system|warp|dxmt] CASE|all|stress|bench|bench_rec|bench_cpu|window|list [options]\n"
+	printf("usage: d3d12rt [system|warp|dxmt] CASE|all|stress|engine|bench|bench_rec|bench_cpu|window|soak|list [options]\n"
 	       "options:\n"
 	       "  --out DIR       output folder for .ppm / .txt / .csv (default: .)\n"
 	       "  --width N       image width for test cases (default: 64)\n"
@@ -623,7 +630,11 @@ static void print_usage(void)
 	       "  --seconds N     timed duration at target size in seconds (default: 5)\n"
 	       "  --tris N        triangle target for bench scene (default: 65536)\n"
 	       "  --sync 0|1      DXGI Present sync interval (default: 0)\n"
-	       "  --no-tearing    do not use DXGI_PRESENT_ALLOW_TEARING when sync=0\n");
+	       "  --no-tearing    do not use DXGI_PRESENT_ALLOW_TEARING when sync=0\n"
+	       "soak options:\n"
+	       "  --seconds N     soak duration in seconds (default: 600)\n"
+	       "  --res WxH       internal G-buffer/RT resolution (default: 512x288)\n"
+	       "  --stream N      BLASes created, compacted, and released per frame (default: 4)\n");
 }
 
 int main(int argc, char **argv)
@@ -644,7 +655,7 @@ int main(int argc, char **argv)
 	if (!strcmp(argv[argi], "list")) {
 		for (size_t i = 0; i < ARRAYSIZE(g_cases); i++)
 			printf("%s\n", g_cases[i].name);
-		printf("stress\nbench\nbench_rec\nbench_cpu\nwindow\nall\n");
+		printf("stress\nengine\nbench\nbench_rec\nbench_cpu\nwindow\nsoak\nall\n");
 		return 0;
 	}
 	if (!strcmp(argv[argi], "system") || !strcmp(argv[argi], "warp") || !strcmp(argv[argi], "dxmt")) {
@@ -691,6 +702,31 @@ int main(int argc, char **argv)
 	} else if (!strcmp(target, "window")) {
 		rc = case_window(&c, argc - bench_argi, argv + bench_argi);
 		printf("CASE window: %s\n", rc == 0 ? "PASS" : "FAIL");
+	} else if (!strcmp(target, "soak")) {
+		rc = case_soak(&c, argc - bench_argi, argv + bench_argi);
+		printf("CASE soak: %s\n", rc == 0 ? "PASS" : "FAIL");
+	} else if (!strcmp(target, "engine")) {
+		static const char *const enames[] = {
+			"rt_add_mt", "rt_sbt_rewrite", "rt_stream_blas",
+			"rt_tlas_rebuild", "rt_big_heap", "rt_hybrid_frame"
+		};
+		int failed = 0, total = 0;
+		for (size_t e = 0; e < ARRAYSIZE(enames); e++) {
+			for (size_t i = 0; i < ARRAYSIZE(g_cases); i++) {
+				if (strcmp(g_cases[i].name, enames[e]) != 0)
+					continue;
+				total++;
+				printf("\n--- CASE %s ---\n", g_cases[i].name);
+				fflush(stdout);
+				int r = g_cases[i].fn(&c);
+				rt_debug_flush(&c);
+				printf("CASE %s: %s\n", g_cases[i].name, r == 0 ? "PASS" : "FAIL");
+				fflush(stdout);
+				if (r != 0) failed++;
+			}
+		}
+		printf("\nd3d12rt engine summary: %d/%d passed (%d failed)\n", total - failed, total, failed);
+		rc = failed ? 1 : 0;
 	} else if (!strcmp(target, "stress")) {
 		static const char *const snames[] = {
 			"rt_many_hg", "rt_many_inst", "rt_tex_sample", "rt_async_multi", "rt_big_payload"

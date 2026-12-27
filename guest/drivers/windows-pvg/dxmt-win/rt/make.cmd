@@ -25,6 +25,12 @@ if not exist "%OUT%" mkdir "%OUT%"
 "%DXC%" -T ps_6_0 -E ps_main -Fo "%OUT%\rt_ps_tonemap.cso" "%HERE%rt_tonemap.hlsl" || exit /b 1
 "%DXC%" -T lib_6_3 -Fo "%OUT%\rt_lib_tex.cso"       "%HERE%rt_tex.hlsl"       || exit /b 1
 "%DXC%" -T lib_6_3 -Fo "%OUT%\rt_lib_stress.cso"    "%HERE%rt_stress.hlsl"    || exit /b 1
+"%DXC%" -T lib_6_3 -Fo "%OUT%\rt_lib_engine.cso"    "%HERE%rt_engine.hlsl"    || exit /b 1
+"%DXC%" -T lib_6_3 -Fo "%OUT%\rt_lib_bigheap.cso"   "%HERE%rt_bigheap.hlsl"   || exit /b 1
+"%DXC%" -T vs_6_5 -E vs_gbuf    -Fo "%OUT%\rt_vs_gbuf.cso"       "%HERE%rt_hybrid_gbuf.hlsl"    || exit /b 1
+"%DXC%" -T ps_6_5 -E ps_gbuf    -Fo "%OUT%\rt_ps_gbuf.cso"       "%HERE%rt_hybrid_gbuf.hlsl"    || exit /b 1
+"%DXC%" -T lib_6_3 -Fo "%OUT%\rt_lib_hybrid.cso"    "%HERE%rt_hybrid_rt.hlsl" || exit /b 1
+"%DXC%" -T cs_6_5 -E cs_denoise -Fo "%OUT%\rt_cs_denoise.cso"    "%HERE%rt_hybrid_denoise.hlsl" || exit /b 1
 
-echo OK: all 11 DXIL blobs compiled into %OUT%
+echo OK: all 17 DXIL blobs compiled into %OUT%
 exit /b 0

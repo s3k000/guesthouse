@@ -17,6 +17,12 @@ SHADERS = [
     "rt_ps_tonemap",
     "rt_lib_tex",
     "rt_lib_stress",
+    "rt_lib_engine",
+    "rt_lib_bigheap",
+    "rt_vs_gbuf",
+    "rt_ps_gbuf",
+    "rt_lib_hybrid",
+    "rt_cs_denoise",
 ]
 
 BYTES_PER_LINE = 16

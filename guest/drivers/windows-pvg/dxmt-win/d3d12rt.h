@@ -217,4 +217,48 @@ int case_window(struct rt_ctx *c, int argc, char **argv);
 int case_bench_rec(struct rt_ctx *c, int argc, char **argv);
 int case_bench_cpu(struct rt_ctx *c, int argc, char **argv);
 
+/* UE4 RHI capability probe (d3d12rt_ue4.c) */
+int case_ue4_rhi_check(struct rt_ctx *c);
+
+/* Engine-style DXR correctness cases (d3d12rt_engine.c, d3d12rt_stream.c) */
+extern const float rt_eng_quad[18];
+UINT rt_eng_count_uniq(const UINT *px, UINT n);
+void rt_eng_save_out(struct rt_ctx *c, const char *name, UINT w, UINT h,
+		     const UINT *px, const char *summary);
+int case_rt_add_mt(struct rt_ctx *c);
+int case_rt_sbt_rewrite(struct rt_ctx *c);
+int case_rt_stream_blas(struct rt_ctx *c);
+int case_rt_tlas_rebuild(struct rt_ctx *c);
+int case_rt_big_heap(struct rt_ctx *c);
+
+/* Hybrid deferred DXR frame & soak test (d3d12rt_hybrid.c, d3d12rt_soak.c) */
+struct rt_hybrid_state {
+	struct rt_ctx *c;
+	UINT w, h, out_w, out_h, mode;
+	ID3D12Resource *vbs[5];
+	UINT vcounts[5];
+	struct rt_as_buf blas[5], tlas;
+	ID3D12Resource *inst_buf;
+	ID3D12Resource *g_pos, *g_norm, *g_alb, *depth_buf;
+	ID3D12Resource *rt_sh, *rt_refl, *rt_ao, *out_buf;
+	ID3D12Resource *gbuf_cb, *hyb_cb, *den_cb;
+	ID3D12DescriptorHeap *rtv_heap, *dsv_heap, *srv_heap;
+	UINT srv_inc, rtv_inc, heap_entries;
+	ID3D12RootSignature *gbuf_rs, *rt_rs, *den_rs;
+	ID3D12PipelineState *gbuf_pso, *den_pso;
+	ID3D12StateObject *rt_so;
+	ID3D12StateObjectProperties *rt_props;
+	ID3D12Resource *rg_sh, *rg_rf, *rg_ao, *ms_sbt, *hg_sbt;
+	ID3D12CommandAllocator *alloc;
+	ID3D12GraphicsCommandList4 *cl;
+};
+
+int rt_hybrid_init(struct rt_ctx *c, UINT w, UINT h, UINT mode, UINT heap_entries,
+		   struct rt_hybrid_state *st);
+int rt_hybrid_run_frame(struct rt_hybrid_state *st, UINT frame_idx,
+			D3D12_GPU_VIRTUAL_ADDRESS tlas_va, const char *label);
+void rt_hybrid_free(struct rt_hybrid_state *st);
+int case_rt_hybrid_frame(struct rt_ctx *c);
+int case_soak(struct rt_ctx *c, int argc, char **argv);
+
 #endif

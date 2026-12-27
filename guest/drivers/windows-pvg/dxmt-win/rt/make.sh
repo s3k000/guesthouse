@@ -33,6 +33,12 @@ else
 	"$dxc" -T ps_6_0 -E ps_main -Fo "$cso_dir/rt_ps_tonemap.cso" "$here/rt_tonemap.hlsl" > /dev/null
 	"$dxc" -T lib_6_3 -Fo "$cso_dir/rt_lib_tex.cso"       "$here/rt_tex.hlsl" > /dev/null
 	"$dxc" -T lib_6_3 -Fo "$cso_dir/rt_lib_stress.cso"    "$here/rt_stress.hlsl" > /dev/null
+	"$dxc" -T lib_6_3 -Fo "$cso_dir/rt_lib_engine.cso"    "$here/rt_engine.hlsl" > /dev/null
+	"$dxc" -T lib_6_3 -Fo "$cso_dir/rt_lib_bigheap.cso"   "$here/rt_bigheap.hlsl" > /dev/null
+	"$dxc" -T vs_6_5 -E vs_gbuf    -Fo "$cso_dir/rt_vs_gbuf.cso"    "$here/rt_hybrid_gbuf.hlsl" > /dev/null
+	"$dxc" -T ps_6_5 -E ps_gbuf    -Fo "$cso_dir/rt_ps_gbuf.cso"    "$here/rt_hybrid_gbuf.hlsl" > /dev/null
+	"$dxc" -T lib_6_3 -Fo "$cso_dir/rt_lib_hybrid.cso"    "$here/rt_hybrid_rt.hlsl" > /dev/null
+	"$dxc" -T cs_6_5 -E cs_denoise -Fo "$cso_dir/rt_cs_denoise.cso" "$here/rt_hybrid_denoise.hlsl" > /dev/null
 fi
 
 python3 "$here/pack_headers.py" "$cso_dir" "$here"
