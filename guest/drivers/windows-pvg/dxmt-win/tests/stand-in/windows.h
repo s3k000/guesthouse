@@ -42,7 +42,7 @@ static inline LONG InterlockedCompareExchange(volatile LONG *p, LONG v, LONG old
 	return old;
 }
 
-typedef struct { pthread_mutex_t m; LONG RecursionCount; } CRITICAL_SECTION;
+typedef struct { pthread_mutex_t m; _Atomic(pthread_t) owner; LONG RecursionCount; } CRITICAL_SECTION;
 static inline void InitializeCriticalSection(CRITICAL_SECTION *c)
 {
 	pthread_mutexattr_t a;
@@ -53,8 +53,15 @@ static inline void InitializeCriticalSection(CRITICAL_SECTION *c)
 	c->RecursionCount = 0;
 }
 static inline void DeleteCriticalSection(CRITICAL_SECTION *c) { pthread_mutex_destroy(&c->m); }
-static inline void EnterCriticalSection(CRITICAL_SECTION *c) { pthread_mutex_lock(&c->m); c->RecursionCount++; }
-static inline void LeaveCriticalSection(CRITICAL_SECTION *c) { c->RecursionCount--; pthread_mutex_unlock(&c->m); }
+static inline void EnterCriticalSection(CRITICAL_SECTION *c) { pthread_mutex_lock(&c->m); c->owner = pthread_self(); c->RecursionCount++; }
+static inline void LeaveCriticalSection(CRITICAL_SECTION *c)
+{
+	if (c->owner != pthread_self() || c->RecursionCount < 1)
+		abort();	// another thread's
+	if (!--c->RecursionCount)
+		c->owner = NULL;
+	pthread_mutex_unlock(&c->m);
+}
 
 typedef pthread_rwlock_t SRWLOCK;
 #define SRWLOCK_INIT PTHREAD_RWLOCK_INITIALIZER
