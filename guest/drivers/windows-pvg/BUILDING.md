@@ -151,13 +151,21 @@ texture arrays, samplers and UAVs. An any-hit shader counts ignored
 intersections on a shared edge and two separate surfaces two ULPs apart.
 The indirect test checks the command count, overflow and root updates.
 
-For a Windows test, use the matching `ruxnd3d12.dll`, `ruxndxgi.dll` and
-`winemetal.dll` from `ROOT/build/dxmt-win/stick` together in the test
-directory. Set `RUXN_RAYTRACING=1` for that process to use DXMT's
-experimental device and command-list interfaces. The host must expose
-Kosmodrom RT v2. The Windows DDI still reports no public ray tracing tier.
-The system runtime checks the advertised tier when creating an acceleration
-structure buffer, even if a test skips its own Options5 check.
+The installed Windows driver offers experimental DXR 1.1 only when
+`RUXN_RAYTRACING=1` is set before device creation. The adapter requires
+Kosmodrom 1.12 with ray queries, RT v2 structures and render-stage
+queries. A missing feature, helper or opt-in leaves the tier at
+`NOT_SUPPORTED`. The selection does not raise the D3D feature level.
+Use an application-specific environment, for example in a fresh cmd shell.
+
+    set RUXN_RAYTRACING=1
+    d3d12rt.exe system all --out results
+    set RUXN_RAYTRACING=
+
+For direct DXMT tests, put the matching `ruxnd3d12.dll`, `ruxndxgi.dll`
+and `winemetal.dll` from `ROOT/build/dxmt-win/stick` in the test directory.
+The inner interface uses the same process opt-in. The installed DDI owns
+the public tier check.
 
 GPU builds, refits, clones and compaction retain their inputs on the
 GPU for tools visualization and serialization. A serialized structure
