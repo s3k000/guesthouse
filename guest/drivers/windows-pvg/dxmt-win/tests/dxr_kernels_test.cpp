@@ -109,6 +109,7 @@ build(Kernels::Kernel &k) {
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   ++builds;
   k.pipeline = Pipeline(int(k.only));
+  k.size = 100;
   --running;
   if (failing.exchange(false))
     throw std::bad_alloc();
@@ -381,6 +382,23 @@ keeping() {
     gpuLost = false;
   }
   CHECK(!held);
+  {
+    // By their bytes: one of 100 goes when there would be more than 250.
+    Kernels k(build, read, lost, 4, 99, 250);
+    for (uint32_t flags : {1, 2, 1, 3})
+      CHECK(k.build(kernel(k, flags)));
+    CHECK(held == 2 && !k.ready(kernel(k, 2)) && k.ready(kernel(k, 1)) && k.ready(kernel(k, 3)));
+    auto mine = kernel(k, 1), other = kernel(k, 3); // in use: not counted
+    for (uint32_t flags : {4, 5, 6})
+      CHECK(k.build(kernel(k, flags)));
+    CHECK(held == 4);
+  }
+  CHECK(!held);
+  {
+    Kernels k(build, read, lost, 4, 99, 50); // one alone is too much
+    CHECK(k.build(kernel(k, 1)));
+    CHECK(!held);
+  }
   // Many threads take and leave more kernels than are kept.
   std::atomic<int> wrong = 0;
   {

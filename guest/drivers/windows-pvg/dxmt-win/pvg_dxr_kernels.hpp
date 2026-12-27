@@ -218,6 +218,7 @@ template <typename Pipeline> struct DXRKernel {
   uint32_t only = 0;
   std::vector<uint8_t> root; // the global root signature
   Pipeline pipeline{};       // to be read once build() said yes
+  size_t size = 0;           // of its code, from whoever builds it
 
   std::mutex lock;
   std::condition_variable changed;
@@ -239,9 +240,10 @@ public:
   DXRKernelUse() = default;
   explicit DXRKernelUse(std::shared_ptr<DXRKernel<Pipeline>> k) : k_(std::move(k)) {
     if (k_) {
+      Pipeline lost{}; // goes without the lock
       std::lock_guard guard(k_->lock);
       if (!k_->users++ && k_->idle)
-        k_->table->taken(*k_);
+        lost = k_->table->taken(*k_);
     }
   }
   DXRKernelUse(const DXRKernelUse &o) : DXRKernelUse(o.k_) {}
@@ -282,10 +284,12 @@ public:
   using Lost = std::function<bool()>;
 
   // Programs throw their state objects away and ask for the same ones again. So
-  // the table keeps the last finished kernels nobody uses, at most idle of them.
+  // the table keeps the last finished kernels nobody uses, at most idle of them
+  // with that many bytes of code. On the Mac they may take several times that.
   // A Pipeline must not hold the device, or the device would never end.
-  DXRKernels(Builder build, Reader read, Lost lost, unsigned threads = 4, size_t idle = 128)
-      : build_(std::move(build)), read_(std::move(read)), lost_(std::move(lost)), most_(threads), most_idle_(idle) {}
+  DXRKernels(Builder build, Reader read, Lost lost, unsigned threads = 4, size_t idle = 128, size_t bytes = 64u << 20)
+      : build_(std::move(build)), read_(std::move(read)), lost_(std::move(lost)), most_(threads), most_idle_(idle),
+        most_bytes_(bytes) {}
 
   // Nobody uses a kernel any more.
   ~DXRKernels() {
@@ -424,33 +428,38 @@ public:
 private:
   friend Use;
 
-  // Under the kernel's lock: somebody uses it again.
-  void
+  // Under the kernel's lock: somebody uses it again. What it returns goes with
+  // the GPU that is lost.
+  Pipeline
   taken(Kernel &k) {
     {
       std::lock_guard guard(idle_lock_);
       auto i = std::find_if(idle_.begin(), idle_.end(), [&](auto &e) { return e.first == k.idle; });
-      if (i != idle_.end())
+      if (i != idle_.end()) {
         idle_.erase(i);
+        idle_bytes_ -= k.size;
+      }
     }
     k.idle = 0;
-    if (lost_())
-      forget(k);
+    return lost_() ? forget(k) : Pipeline{};
   }
 
   // Nobody uses a kernel any more. Its lock is let go here.
   void
   left(const std::shared_ptr<Kernel> &k, std::unique_lock<std::mutex> &guard) {
-    Pipeline last{};
+    std::vector<Pipeline> last;
     std::deque<std::pair<uint64_t, std::shared_ptr<Kernel>>> over;
     if (k->state != Kernel::Ready || !most_idle_ || lost_()) {
-      last = forget(*k);
+      last.push_back(forget(*k));
     } else {
       std::lock_guard mine(idle_lock_);
       k->idle = ++clock_;
       idle_.emplace_back(k->idle, k);
-      for (; idle_.size() > most_idle_; idle_.pop_front())
+      idle_bytes_ += k->size;
+      for (; idle_.size() > most_idle_ || idle_bytes_ > most_bytes_; idle_.pop_front()) {
+        idle_bytes_ -= idle_.front().second->size;
         over.push_back(std::move(idle_.front()));
+      }
     }
     guard.unlock();
     for (auto &[since, old] : over) {
@@ -458,7 +467,7 @@ private:
       if (old->idle != since)
         continue; // somebody took it just now
       old->idle = 0;
-      last = forget(*old);
+      last.push_back(forget(*old));
     }
   }
 
@@ -583,7 +592,8 @@ private:
   std::mutex idle_lock_; // taken last
   std::deque<std::pair<uint64_t, std::shared_ptr<Kernel>>> idle_; // the longest first
   uint64_t clock_ = 0;
-  size_t most_idle_;
+  size_t idle_bytes_ = 0;
+  size_t most_idle_, most_bytes_;
 };
 
 } // namespace dxmt
