@@ -372,6 +372,8 @@ static bool pass(void)
 static void *helper(void *unused)
 {
 	while (!mac_hangs) {
+		// As the real one: asleep only while it sleeps, not while it works on.
+		__atomic_store_n(&page->helper_sleeping, 0, __ATOMIC_RELEASE);
 		bool busy = pass();
 
 		__atomic_store_n(&page->helper_sleeping, !busy, __ATOMIC_RELEASE);
