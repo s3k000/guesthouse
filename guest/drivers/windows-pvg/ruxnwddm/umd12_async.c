@@ -55,7 +55,8 @@
 //    not see its own fence value reached: it would reuse memory the GPU
 //    still works on, and a job that is only slow would find other counts and
 //    addresses there and may then never end. Windows gives the fences of a
-//    removed device the value of all ones;
+//    removed device the value of all ones. The completer has the report made
+//    by the next DDI call or by a thread of the runtime (umd12_inner.c);
 //  - a CPU signal fails: said, retried at the next wake (the context's later
 //    packets wait until it succeeds: the only case that can hold a fence);
 //  - the process ends: the threads end with it and dxgkrnl destroys the
@@ -160,7 +161,7 @@ static HANDLE runtime_of(UMD12_COMMAND_QUEUE *q)
 
 // The kernel fence to internal value v (+1: the fence starts at 0, which the
 // trial signal confirms as "nothing yet").
-static BOOL kernel_signal(struct umd12_async *a, UINT64 v)
+static HRESULT kernel_signal(struct umd12_async *a, UINT64 v)
 {
 	D3DDDICB_SIGNALSYNCHRONIZATIONOBJECTFROMCPU s;
 	UINT64 value = v + 1;
@@ -171,11 +172,9 @@ static BOOL kernel_signal(struct umd12_async *a, UINT64 v)
 	s.ObjectHandleArray = &a->fence;
 	s.FenceValueArray = &value;
 	hr = a->q->dev->kt->pfnSignalSynchronizationObjectFromCpuCb(runtime_of(a->q), &s);
-	if (SUCCEEDED(hr))
-		return TRUE;
-	if (InterlockedIncrement(&a->signal_failures) <= 4)
+	if (FAILED(hr) && InterlockedIncrement(&a->signal_failures) <= 4)
 		umd_logf("umd12 async: FAILED to signal the queue's kernel fence to %u: hr=%x", v, (ULONG64)(ULONG)hr);
-	return FALSE;
+	return hr;
 }
 
 static void release_pending_writes(struct umd12_async *a, UINT64 up_to)
@@ -205,8 +204,9 @@ static DWORD WINAPI completer(void *arg)
 	ID3D12Fence *inner = a->q->internal_fence;
 	UINT64 signalled = 0, asked = 0;
 	BOOL lost = FALSE;
+	HRESULT hr;
 
-	InterlockedExchange(&a->trial_ok, kernel_signal(a, 0));
+	InterlockedExchange(&a->trial_ok, SUCCEEDED(kernel_signal(a, 0)));
 	SetEvent(a->ready);
 	if (!a->trial_ok)
 		return 0;
@@ -229,7 +229,12 @@ static DWORD WINAPI completer(void *arg)
 					umd12_stats_gap(UMD12_GAP_INNER_DONE, us_since(&a->issued_at[v & 63]));
 				QueryPerformanceCounter(&before);
 			}
-			if (!kernel_signal(a, done)) {
+			hr = kernel_signal(a, done);
+			// Windows has removed the device by itself. All its fences
+			// are at the end already, which means lost, not done.
+			if (hr == D3DDDIERR_DEVICEREMOVED || hr == DXGI_ERROR_DEVICE_REMOVED)
+				goto lost;
+			if (FAILED(hr)) {
 				// Again after a pause, not in a spin.
 				WaitForSingleObject(a->wake, 1);
 				break;
@@ -268,12 +273,14 @@ static DWORD WINAPI completer(void *arg)
 				lost = umd12_inner_gpu_lost(a->q->dev);
 			break;
 		case UMD12_ASYNC_LOST:
+lost:
 			InterlockedExchange(&a->lost, 1);
 			umd12_count(UMD12_ST_MARK_TIMEOUTS, 1);
 			umd_logf("umd12 async: value %u of a queue did not end; %u marks stay unfinished, the device is "
 				 "removed", signalled + 1, issued - signalled);
 			// The compositor must not wait for writes that never come.
 			release_pending_writes(a, ~0ull);
+			umd12_queue_loss_report(a->q->dev);
 			while (!a->stop)
 				WaitForSingleObject(a->wake, INFINITE);
 			return 0;

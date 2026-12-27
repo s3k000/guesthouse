@@ -256,7 +256,7 @@ static void APIENTRY q_execute12(D3D12DDI_HCOMMANDQUEUE hq, UINT count,
 	if (!q || !q->inner || !count || !lists)
 		return;
 	// Nothing more for a GPU that does not end what it has.
-	if (umd12_inner_gpu_lost(q->dev)) {
+	if (umd12_report_loss(q->dev)) {
 		umd12_q_write_release_all(q);
 		return;
 	}

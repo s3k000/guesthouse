@@ -46,7 +46,8 @@ typedef struct umd12_device {
 	CRITICAL_SECTION lock;
 	BOOL lock_ready;
 	BOOL removed;
-	volatile LONG loss_told;	// the runtime knows that GPU work did not end
+	// GPU work that did not end (umd12_inner.c): a report is queued, made.
+	volatile LONG loss_queued, loss_told;
 	struct umd12_command_queue *last_queue;
 	ID3D12Resource *query_answers;	// umd12_query.c
 	// Queues that complete fences without a drain (umd12_async.c), for a
@@ -329,6 +330,8 @@ BOOL umd12_inner_surface_import_next(ULONG64 token, UINT width, UINT height);
 ULONG64 umd12_inner_surface_token(void);
 BOOL umd12_inner_work_lost(UMD12_DEVICE *dev);
 BOOL umd12_inner_gpu_lost(UMD12_DEVICE *dev);
+BOOL umd12_report_loss(UMD12_DEVICE *dev);
+void umd12_queue_loss_report(UMD12_DEVICE *dev);
 void umd12_lock(UMD12_DEVICE *dev);
 void umd12_unlock(UMD12_DEVICE *dev);
 HRESULT umd12_error(UMD12_DEVICE *dev, HRESULT hr, const char *what);

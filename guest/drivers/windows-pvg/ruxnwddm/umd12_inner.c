@@ -209,18 +209,52 @@ BOOL umd12_inner_work_lost(UMD12_DEVICE *dev)
 	return dev->removed;
 }
 
-// Asked while waiting for the GPU and before handing it more work. A commit
-// that does not end is lost work for every device of the process: each tells
-// its runtime once that it is removed.
+// Asked while waiting for the GPU and before handing it more work, on any
+// thread. A commit that does not end is lost work for every device of the
+// process.
 BOOL umd12_inner_gpu_lost(UMD12_DEVICE *dev)
 {
 	if (!dev || !gpu_lost || !gpu_lost())
 		return FALSE;
-	if (!InterlockedExchange(&dev->loss_told, 1)) {
-		dev->removed = TRUE;
-		umd12_error(dev, DXGI_ERROR_DEVICE_REMOVED, "GPU work that did not end");
-	}
+	dev->removed = TRUE;
 	return TRUE;
+}
+
+// In a DDI call, with no lock held: tells the runtime once that the device is
+// removed. Only there is pfnSetErrorCb known to be allowed.
+BOOL umd12_report_loss(UMD12_DEVICE *dev)
+{
+	if (!umd12_inner_gpu_lost(dev))
+		return FALSE;
+	if (!InterlockedExchange(&dev->loss_told, 1))
+		umd12_error(dev, DXGI_ERROR_DEVICE_REMOVED, "GPU work that did not end");
+	return TRUE;
+}
+
+static void APIENTRY loss_work(void *context)
+{
+	umd12_report_loss(context);
+}
+
+static void APIENTRY loss_work_cancelled(void *context)
+{
+	UNREFERENCED_PARAMETER(context);
+}
+
+// From a thread of the driver's own: a program that only waits for its fence
+// makes no DDI call that could tell the runtime. A thread of the runtime does
+// it then.
+void umd12_queue_loss_report(UMD12_DEVICE *dev)
+{
+	const D3D12DDI_CORELAYER_DEVICECALLBACKS_0062 *core = (const void *)dev->core;
+	HRESULT hr = E_NOTIMPL;
+
+	if (dev->loss_told || InterlockedExchange(&dev->loss_queued, 1))
+		return;
+	if (dev->adapter && dev->adapter->ddi_version >= D3D12DDI_SUPPORTED_0062 && core &&
+	    core->pfnQueueBackgroundProcessingWorkCb)
+		hr = core->pfnQueueBackgroundProcessingWorkCb(dev->runtime, loss_work, loss_work_cancelled, dev);
+	umd_logf("umd12 device removed, report queued hr=%x", (ULONG64)(ULONG)hr);
 }
 
 void umd12_lock(UMD12_DEVICE *dev)
