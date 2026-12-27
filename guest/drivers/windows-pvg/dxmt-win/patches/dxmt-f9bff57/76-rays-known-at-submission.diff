@@ -59,15 +59,26 @@ index b1ca4a1..afa40ca 100644
        WMT::Reference<WMT::Buffer> visibility_buffer;
 diff --git a/src/d3d12/d3d12_command_queue_known.inc b/src/d3d12/d3d12_command_queue_known.inc
 new file mode 100644
-index 0000000..22d6e31
+index 0000000..36e9ca5
 --- /dev/null
 +++ b/src/d3d12/d3d12_command_queue_known.inc
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,205 @@
 +// SPDX-License-Identifier: LGPL-2.1-or-later
 +// Included in MTLD3D12CommandQueueImpl: which ray generation shaders the
 +// launches of a call name, found by following the copies into their tables
 +// before anything is encoded (pvg_ray_known.hpp). What is known needs no
 +// question to the GPU, and all kernels that are missing are made side by side.
++//
++// OFF unless RUXN_RAY_KNOWN=1. A review found what has to be cured first:
++// - It can lock up. FollowBlits looks for a buffer under the lock of the records,
++//   and a buffer that goes takes the two locks the other way round.
++// - restore() brings back the records of a buffer that went after save(). A new
++//   buffer can have its handle.
++// - Two queues: the copies still to come are not followed again after a kernel was
++//   made in the middle of a call, and a call without rays that comes before the
++//   first record is not followed at all.
++// - Buffers in a custom or readback heap can be written by the processor. They
++//   are taken for ones that only copies write.
 +//
 +// The kernel checks its record all the same. If it ever meets another shader's,
 +// every launch is asked for from then on (MTLD3D12CommandAllocatorImpl::Reset).
@@ -347,7 +358,7 @@ index 2b7ef69..68f0a91 100644
      ops.encoder.encodeCommands(&data.cmd_head);
      bool done = EncodeRayLaunches<RayKernel>(data.rays, ops);
 diff --git a/src/d3d12/d3d12_device.cpp b/src/d3d12/d3d12_device.cpp
-index f5b278c..716b8f9 100644
+index f5b278c..8526ee2 100644
 --- a/src/d3d12/d3d12_device.cpp
 +++ b/src/d3d12/d3d12_device.cpp
 @@ -16,6 +16,7 @@
@@ -381,7 +392,7 @@ index f5b278c..716b8f9 100644
 +  RaysTrusted() override {
 +    if (rays_trusted_ < 0) {
 +      char value[2];
-+      rays_trusted_ = DXREnabled() && !(GetEnvironmentVariableA("RUXN_RAY_ASK", value, sizeof(value)) == 1 && value[0] == '1');
++      rays_trusted_ = DXREnabled() && GetEnvironmentVariableA("RUXN_RAY_KNOWN", value, sizeof(value)) == 1 && value[0] == '1';
 +    }
 +    return rays_trusted_;
 +  }
@@ -420,7 +431,7 @@ index f5b278c..716b8f9 100644
        return S_OK;
      auto buffer = allocation->buffer();
 diff --git a/src/d3d12/d3d12_device.hpp b/src/d3d12/d3d12_device.hpp
-index 988f766..cb642e1 100644
+index 988f766..b7d6e05 100644
 --- a/src/d3d12/d3d12_device.hpp
 +++ b/src/d3d12/d3d12_device.hpp
 @@ -32,6 +32,7 @@
@@ -431,13 +442,14 @@ index 988f766..cb642e1 100644
 
  #define IMPLEMENT_ME                                                                                                   \
    do {                                                                                                                 \
-@@ -310,6 +311,12 @@ public:
+@@ -310,6 +311,13 @@ public:
 
    // Ray tracing kernels, shared by the state objects.
    virtual DXRKernels<RayPipeline> &GetRayKernels() = 0;
 +  // What stands in their shader tables, as far as the processor knows.
 +  virtual RayKnown &GetRayRecords() = 0;
-+  // False once that was wrong, or with RUXN_RAY_ASK=1: always ask the GPU.
++  // Only with RUXN_RAY_KNOWN=1, and false once that was wrong: else the GPU is
++  // always asked. What has to be cured first: d3d12_command_queue_known.inc.
 +  virtual bool RaysTrusted() = 0;
 +  virtual void DistrustRays() = 0;
 +  virtual BufferAllocation *LookupBufferByHandle(obj_handle_t handle) = 0;
