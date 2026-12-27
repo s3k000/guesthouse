@@ -715,6 +715,7 @@ int main(int argc, char **argv)
 		{ "much goes and much comes during a build", much_goes_and_comes },
 		{ "a view that fails beside a kept one", view_that_fails, false, "2" },
 		{ "answers for new memory are lost", answers_lost, true },
+		{ "memory that never fits", memory_that_never_fits },
 		{ "the process ends during a build", process_that_ends, true },
 		{ "everything at once", everything_at_once },
 	};

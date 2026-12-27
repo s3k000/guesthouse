@@ -314,7 +314,8 @@ static bool alloc_from_slab(bool streams, uint64_t size, uint64_t align, bool gp
 	uint32_t bytes = heap ? HEAP_SLAB_BYTES : (streams ? STREAM_SLAB_BYTES : SLAB_BYTES);
 	enum wm_kosm_shared kind = heap ? MAKE_HEAP_SLAB : streams ? MAKE_STREAM_SLAB : MAKE_SLAB;
 
-	if (need > bytes || (heap && need > bytes - eff_align + 1))
+	// The memory's own address is a multiple of a page only.
+	if (need > bytes || (gpu64k && need > bytes - eff_align + 1))
 		return false;
 	if (find_in_slabs(bytes, streams, need, eff_align, gpu64k, slab_out, offset_out, alloc_len_out))
 		return true;

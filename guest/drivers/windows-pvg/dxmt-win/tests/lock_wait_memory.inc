@@ -349,3 +349,24 @@ static void answers_lost(void)
 	stream_memory(NULL);
 	check(log_failed == failed, "no memory although the Mac answers");
 }
+
+// As large as a whole piece of shared memory and aligned to 64 KiB, which the
+// piece itself is not: a 32-bit program's buffers of 4 MiB are so.
+static void memory_that_never_fits(void)
+{
+	struct wm_kosm_slab *slab;
+	uint32_t region, offset, size;
+	uint64_t gpu;
+	void *va;
+	unsigned asked;
+
+	NSObject_release(new_buffer(1000, false));
+	asked = mac_region_asks;
+	for (int i = 0; i < 5; i++) {
+		EnterCriticalSection(&lock);
+		check(!wm_kosm_shared_alloc(wm_kosm_slab_bytes(), 256, true, &slab, &region, &offset, &size, &gpu, &va),
+		      "more than fits");
+		LeaveCriticalSection(&lock);
+	}
+	check(mac_region_asks == asked, "memory made that nobody can use");
+}

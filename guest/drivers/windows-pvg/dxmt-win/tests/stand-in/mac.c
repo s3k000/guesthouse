@@ -324,7 +324,7 @@ static bool pass(void)
 				continue;
 			}
 			regions[i].asked = false;
-			s->gpu_base = ((uint64_t)MOST_IDS + i) << 32;
+			s->gpu_base = (((uint64_t)MOST_IDS + i) << 32) + 16384;	// no better aligned than a page
 			s->status = 0;
 			__atomic_store_n(&s->serial, regions[i].serial, __ATOMIC_RELEASE);
 			__atomic_fetch_add(&hdr->values_seq, 1, __ATOMIC_ACQ_REL);
