@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <thread>
 #include <vector>
 
@@ -88,10 +89,16 @@ inline Object MakeAutoreleasePool() { return {}; }
 
 namespace dxmt {
 using mutex = std::mutex;
+using shared_mutex = std::shared_mutex;
+struct MTLD3D12Device {
+  shared_mutex hand_over;
+  shared_mutex &GetHandOverMutex() { return hand_over; }
+};
 constexpr auto kCommandQueueSize = 32u;
 
 class MTLD3D12CommandQueueImpl {
 public:
+  MTLD3D12Device device, *device_ = &device;
   WMT::CommandQueue queue_;
   std::atomic_uint64_t inflight_cmdbuf_seq_ = 1, inflight_cmdbuf_count_ = 0, inflight_cmdbuf_stop_ = 0;
   struct InflightCommandBuffer {

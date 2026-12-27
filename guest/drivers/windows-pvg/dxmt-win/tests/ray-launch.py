@@ -2,6 +2,7 @@
 """Choose the kernels of random command lists on the CPU, with the driver's own
 code and its helpers. usage: ray-launch.py TOOLS OUT [DXMT], after airconv-build.sh
 llvm_mac; with DXMT, its patched source, the code there is run as well"""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
 import subprocess
@@ -34,11 +35,9 @@ def cut(text, start, end, more=''):
     return text[i:text.index(end, i)] + more
 
 
-tests = []
+tests = {}  # their compiler calls
 (out / 'ray-ask.ll').write_text(helper('dxmt_ray_ask', ('i64', 'i32'), 'run_ray_ask'))
-subprocess.run(cxx + ['-std=c++17', here / 'ray_launch_test.cpp', '-x', 'ir', out / 'ray-ask.ll', '-o', out / 'ray-launch'],
-               check=True)
-tests.append('ray-launch')
+tests['ray-launch'] = cxx + ['-std=c++17', here / 'ray_launch_test.cpp', '-x', 'ir', out / 'ray-ask.ll']
 if len(sys.argv) > 3:
     dxmt = Path(sys.argv[3]) / 'src'
     source = {n: (dxmt / 'd3d12' / n).read_text() for n in
@@ -60,14 +59,21 @@ if len(sys.argv) > 3:
     (out / 'ray-execute.inc').write_text(code)
     (out / 'ray-list.ll').write_text(helper('dxmt_ray_ask', ('i64', 'i32'), 'run_ray_ask') +
                                      helper('dxmt_indirect_expand', ('i32',) * 5, 'run_expand'))
-    subprocess.run(cxx + ['-std=c++20', '-Wno-unused-parameter', '-Wno-unused-variable', '-Wno-extern-c-compat', '-I', out, '-I', dxmt / 'd3d12', '-I', dxmt / 'winemetal',
-                          '-I', dxmt / 'airconv', here / 'ray_list_test.cpp', '-x', 'ir', out / 'ray-list.ll', '-o', out / 'ray-list'],
-                   check=True)
-    tests.append('ray-list')
+    tests['ray-list'] = cxx + ['-std=c++20', '-Wno-unused-parameter', '-Wno-unused-variable', '-Wno-extern-c-compat',
+                               '-I', out, '-I', dxmt / 'd3d12', '-I', dxmt / 'winemetal', '-I', dxmt / 'airconv',
+                               here / 'ray_list_test.cpp', '-x', 'ir', out / 'ray-list.ll']
     (out / 'queue-thread.inc').write_text(cut(source['d3d12_command_queue.cpp'], '  void\n  CommandBufferWaitingThread()', '  struct CommittingScope {'))
     for san in ('address,undefined', 'thread'):
-        name = 'queue-slots-' + san.split(',')[0]
-        subprocess.run(cxx[:-1] + ['-fsanitize=' + san, '-std=c++20', '-Wno-unused-value', '-I', out, here / 'queue_slots_test.cpp', '-o', out / name], check=True)
-        tests.append(name)
+        tests['queue-slots-' + san.split(',')[0]] = cxx[:-1] + [
+            '-fsanitize=' + san, '-std=c++20', '-Wno-unused-value', '-I', out, here / 'queue_slots_test.cpp']
+
+
+def build(name):
+    return subprocess.run(tests[name] + ['-o', out / name]).returncode
+
+
+with ThreadPoolExecutor(4) as pool:
+    if any(pool.map(build, tests)):
+        sys.exit('ray-launch: a test was not built')
 bad = [t for t in tests if subprocess.run([(out / t).resolve()], timeout=60).returncode]
 sys.exit(bool(bad))

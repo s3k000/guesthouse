@@ -18,11 +18,13 @@ inline WMTResourceOptions operator|(WMTResourceOptions a, WMTResourceOptions b) 
 #include <atomic>
 #include <cassert>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <deque>
 #include <map>
 #include <random>
 #include <sstream>
+#include <thread>
 #include <tuple>
 
 extern "C" void run_ray_ask(const void *, void *, uint32_t);
@@ -105,9 +107,17 @@ struct EncoderState {
   }
 };
 
-static std::atomic_uint64_t *places; // the queue's, counted down when one is free
+// Another queue's thread comes in once, while this one waits for the GPU or a
+// kernel is made.
+static std::function<void()> whileWaiting, whileBuilding;
+static void
+meanwhile(std::function<void()> &f) {
+  if (auto now = std::exchange(f, nullptr))
+    now();
+}
 
 struct Commands {
+  std::atomic_uint64_t *places; // the queue's, counted down when one is free
   std::vector<std::function<void(EncoderState &)>> list; // an empty one begins an encoder
   bool committed = false, done = false;
   void
@@ -216,7 +226,7 @@ struct CommandBuffer {
     commands->done = gaveUp;
     afterwards += gaveUp;
     if (gaveUp)
-      --*places; // counted up right after this
+      --*commands->places; // counted up right after this
     pending.push_back(commands);
     ++handed;
   }
@@ -226,10 +236,12 @@ struct CommandBuffer {
       pending.front()->run();
       pending.pop_front();
     }
+    meanwhile(whileWaiting);
   }
 };
 struct CommandQueue {
-  CommandBuffer commandBuffer() { return {std::make_shared<Commands>()}; }
+  std::atomic_uint64_t *places = nullptr;
+  CommandBuffer commandBuffer() { return {std::make_shared<Commands>(places)}; }
 };
 inline Object MakeAutoreleasePool() { return {}; }
 } // namespace WMT
@@ -241,6 +253,33 @@ RuxnKosmGiveUp(const char *) {
 
 namespace dxmt {
 using mutex = std::mutex;
+struct shared_mutex { // tells whether somebody has to wait
+  std::mutex lock_;
+  std::condition_variable changed;
+  int users = 0; // -1: alone
+  std::atomic<int> waiting = 0;
+  void
+  take(bool alone) {
+    std::unique_lock guard(lock_);
+    auto free = [&] { return alone ? !users : users >= 0; };
+    if (!free()) {
+      ++waiting;
+      changed.wait(guard, free);
+      --waiting;
+    }
+    alone ? users = -1 : ++users;
+  }
+  void
+  give() {
+    std::lock_guard guard(lock_);
+    users = users < 0 ? 0 : users - 1;
+    changed.notify_all();
+  }
+  void lock() { take(true); }
+  void unlock() { give(); }
+  void lock_shared() { take(false); }
+  void unlock_shared() { give(); }
+};
 #define WARN(...) ((void)0)
 #define ERR(...) ((void)0)
 
@@ -294,9 +333,13 @@ static MTLD3D12ComputePipelineState pipelines[8], writer;
 struct MTLD3D12Device {
   uint32_t failing = 0; // a shader whose kernel cannot be made
   std::vector<std::vector<uint64_t>> buffers;
+  std::mutex buffers_lock;
+  shared_mutex hand_over;
+  shared_mutex &GetHandOverMutex() { return hand_over; }
   DXRKernels<Com<ID3D12PipelineState>> kernels{[this](auto &k) {
     uint32_t id = k.only ? k.only : k.parts.shaders[0].selector;
     k.pipeline = &pipelines[id];
+    meanwhile(whileBuilding);
     return id != failing;
   }, [](DXRLibrary &l) {
     l.shaders = {{l.bytes[0], PVG_DXR_RAYGEN, 0}};
@@ -310,6 +353,7 @@ struct MTLD3D12Device {
   MTLD3D12Device &GetMTLDevice() { return *this; }
   WMT::Buffer
   newBuffer(WMTBufferInfo &info) {
+    std::lock_guard guard(buffers_lock);
     buffers.emplace_back(info.length / 8 + 1);
     info.memory.set(buffers.back().data());
     return {uint64_t(buffers.back().data())};
@@ -463,7 +507,7 @@ public:
 #include "ray-queue.inc"
 #include "d3d12_command_queue_rays.inc"
 
-  explicit MTLD3D12CommandQueueImpl(MTLD3D12Device *d) : device_(d) { places = &inflight_cmdbuf_count_; }
+  explicit MTLD3D12CommandQueueImpl(MTLD3D12Device *d) : device_(d) { queue_.places = &inflight_cmdbuf_count_; }
 
   // As the lists of a program's one call.
   void
@@ -648,6 +692,79 @@ main() {
     for (auto *f : p.list.allocator.foreign)
       CHECK(!*f);
   }
+  // Two queues, and the second begins in the middle of the first one's call. The
+  // same list on both: each runs as a whole.
+  auto second = [](MTLD3D12Device &d, MTLD3D12CommandQueueImpl &queue, EncoderData *list, std::thread &thread, bool mayWait) {
+    return [&d, &queue, list, &thread, mayWait] {
+      auto done = std::make_shared<std::atomic<bool>>(false);
+      thread = std::thread([&queue, list, done] {
+        queue.Execute({list});
+        *done = true;
+      });
+      while (!*done && !d.hand_over.waiting)
+        std::this_thread::yield();
+      CHECK(mayWait || *done);
+    };
+  };
+  unsigned together = 0;
+  for (uint32_t seed = 0; seed < 1000; ++seed) {
+    Program p(seed, &device, several, single);
+    p.build();
+    for (uint32_t i = 0; i < 8; ++i)
+      tables[i][0] = i % 5;
+    uint32_t start[8][8];
+    memcpy(start, tables, sizeof(tables));
+    std::vector<Event> expected;
+    for (int twice = 0; twice < 2; ++twice)
+      for (auto &c : p.plain)
+        c(expected);
+    memcpy(tables, start, sizeof(tables));
+    ran.clear();
+    MTLD3D12CommandQueueImpl one(&device), two(&device);
+    std::thread thread;
+    whileWaiting = second(device, two, p.list.allocator.first, thread, true);
+    one.Execute({p.list.allocator.first});
+    together += !whileWaiting;
+    meanwhile(whileWaiting);
+    thread.join();
+    one.Finish();
+    two.Finish();
+    CHECK(ran == expected);
+  }
+  CHECK(together > 300);
+  // While a kernel is made the second queue goes on, here with copies that
+  // write the tables. No launch may meet a record that is not its kernel's.
+  unsigned built = 0;
+  for (uint32_t seed = 0; seed < 500; ++seed) {
+    MTLD3D12Device fresh;
+    StateObject object;
+    DXRParts parts;
+    for (uint8_t id : {1, 2, 3}) {
+      parts.libraries.push_back(fresh.kernels.library(&id, 1));
+      parts.shaders.push_back({uint32_t(parts.libraries.size() - 1), id, id});
+    }
+    for (uint32_t id : {1, 2, 3})
+      object.variant.each[id] = fresh.kernels.kernel(parts, id, "", 0);
+    Program p(seed, &fresh, object, single);
+    p.build();
+    List copies(&fresh);
+    for (uint32_t i = 0; i < 8; ++i) {
+      tables[i][0] = i % 5;
+      copies.Copy(i | p.of(7) << 3);
+    }
+    MTLD3D12CommandQueueImpl one(&fresh), two(&fresh);
+    std::thread thread;
+    whileBuilding = second(fresh, two, copies.allocator.first, thread, false);
+    one.Execute({p.list.allocator.first});
+    built += !whileBuilding;
+    meanwhile(whileBuilding);
+    thread.join();
+    one.Finish();
+    two.Finish();
+    for (auto *f : p.list.allocator.foreign)
+      CHECK(!*f);
+  }
+  CHECK(built > 100);
   // A kernel that cannot be made: the device is given up, and what ran is right.
   MTLD3D12Device broken;
   broken.failing = 2;
@@ -681,7 +798,7 @@ main() {
   }
   CHECK(lost > 100);
   several.variant.each.clear();
-  printf("Ray lists: %s, %u launches in %u command buffers, %u lists given up\n", failed ? "FAILED" : "passed", launches,
-         buffers, lost);
+  printf("Ray lists: %s, %u launches in %u command buffers, %u and %u beside another queue, %u lists given up\n",
+         failed ? "FAILED" : "passed", launches, buffers, together, built, lost);
   return failed != 0;
 }

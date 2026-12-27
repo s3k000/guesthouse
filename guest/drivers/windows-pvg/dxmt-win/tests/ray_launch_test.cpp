@@ -41,7 +41,8 @@ struct Gpu {
   uint32_t handed = 0, asked = 0, longest = 0;
   uint32_t loseAt = ~0u;     // this ask is never answered
   uint32_t failing = 0;      // a shader whose kernel cannot be made
-  std::vector<uint32_t> made;
+  uint32_t built = ~0u;      // a bit for each shader that has its kernel
+  Command meanwhile;         // what another queue does while one is made
 
   void
   flush() {
@@ -71,12 +72,21 @@ struct Gpu {
     return true;
   }
   bool
-  kernel(Segment &, uint32_t shader, uint32_t &k) {
+  build(Segment &, uint32_t shader, bool &again) {
     if (shader == failing)
       return false;
-    k = shader <= kShaders ? shader : 0;
-    made.push_back(k);
+    if (shader > kShaders || built >> shader & 1)
+      return true;
+    built |= 1u << shader;
+    again = true;
+    if (meanwhile)
+      meanwhile();
     return true;
+  }
+  uint32_t
+  kernel(Segment &, uint32_t shader) {
+    CHECK(shader > kShaders || built >> shader & 1);
+    return shader <= kShaders ? shader : 0;
   }
   void launch(Segment &s, uint32_t k) {
     open.push_back([&s, k] { s.run(k); });
@@ -231,6 +241,18 @@ main() {
       launches += l.log.size();
       round += gpu.handed - 1;
       longest = gpu.longest > longest ? gpu.longest : longest;
+    }
+    // Kernels are made on the way, and a table changes meanwhile. Whatever a
+    // record names in the end, the launch meets that kernel (Segment::run).
+    if (!l.segments.empty()) {
+      l.reset(tables, counts);
+      Gpu gpu;
+      gpu.built = 0;
+      gpu.meanwhile = [&] { l.tables[l.of(l.tables.size())].identifier[0] = 1 + l.of(kShaders); };
+      for (auto &c : l.before)
+        gpu.open.push_back(c);
+      CHECK(EncodeRayLaunches<uint32_t>(&l.segments.front(), gpu));
+      gpu.flush();
     }
     if (l.expected.size() < 3)
       continue;
