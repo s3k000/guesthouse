@@ -100,6 +100,7 @@ void wm_kosm_texture_cpu_copy(obj_handle_t tex_h, struct WMTOrigin origin, struc
 		cm.ref.region = sreg;
 		cm.ref.offset = soff;
 		if (wm_kosm_ring_write(&cm, sizeof(cm))) {
+			wm_kosm_note_commit(cno);
 			wm_kosm_publish();
 			done_cno = cno;
 			wm_kosm_wait_queue(cno, 10000000000ULL);

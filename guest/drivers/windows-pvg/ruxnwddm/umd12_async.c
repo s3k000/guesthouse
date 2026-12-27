@@ -18,8 +18,7 @@
 //     v, as the drain did; DXMT's fence reaches v when winemetal's retire
 //     thread has seen the device complete every command buffer before it
 //     (wm_commands.c: one ring per process, completed in commit order; a
-//     refused buffer, one the device did not finish within 10 s, and a ring
-//     that stopped all count as completed, with the reason in the log);
+//     refused buffer counts as completed, with the reason in the log);
 //  2. the queue's kernel context is made to wait on the GPU, in dxgkrnl's
 //     scheduler, for a monitored fence of this queue to reach v + 1;
 //  3. a thread of this queue (completer, below) signals that fence from
@@ -50,16 +49,20 @@
 //    trial signal failed: the queue has no a; it drains after every submit;
 //  - the inner Signal or the GPU wait call failed at a mark: that submit is
 //    drained (mark returns 0), said once;
-//  - the device does not complete a value within 10 s (the drain's own
-//    limit): the completer signals everything issued, counted as "marks
-//    completed by timeout" and said; the fence then lies as a drain that
-//    timed out did;
+//  - a commit of this process does not end in 10 s (wm_kosm_stall.h): the
+//    runtime is told that the device is removed, nothing more is handed
+//    over, and the kernel fence stays where the GPU stopped. The program must
+//    not see its own fence value reached: it would reuse memory the GPU
+//    still works on, and a job that is only slow would find other counts and
+//    addresses there and may then never end. Windows gives the fences of a
+//    removed device the value of all ones;
 //  - a CPU signal fails: said, retried at the next wake (the context's later
 //    packets wait until it succeeds: the only case that can hold a fence);
 //  - the process ends: the threads end with it and dxgkrnl destroys the
 //    context and the fence; nothing outside the process waited on them;
 //  - queue destruction: the queue is drained first (umd12_device.c), then
-//    the completer signals everything and ends, then the fence goes.
+//    the completer signals everything and ends, then the fence goes. After a
+//    loss it is raised as far as it goes, or the context could not end.
 // Bound: at most ASYNC_MOST_MARKS marks of a queue not yet completed; the
 // next submit waits for the oldest (frame stats "bound waits", "bound wait
 // us").
@@ -96,10 +99,12 @@
 //    umd12_trace.c).
 
 #include "umd12.h"
+#include "umd12_async_step.h"
 
 #define ASYNC_MOST_MARKS	16	// as DXMT's 32 command buffers a queue, two a submit
 #define ASYNC_PENDING_WRITES	32
-#define ASYNC_TIMEOUT_MS	8000	// sane production TDR bound (configurable via RUXNUMD_TIMEOUT_MS)
+#define ASYNC_START_MS		8000	// for the completer's first signal
+#define ASYNC_LOOK_MS		500	// how often a wait looks whether the GPU still gets on
 #define ASYNC_STOP_MS		8000
 
 BOOL umd12_async_on;
@@ -121,7 +126,8 @@ struct umd12_async {
 	HANDLE thread;
 	volatile LONG stop;
 	volatile LONG trial_ok;
-	LONG timeouts, signal_failures;
+	volatile LONG lost;		// work of this queue does not end
+	LONG signal_failures;
 	LONG64 marks, bound_waits;
 	SRWLOCK write_lock;
 	struct umd12_pending_write pending_writes[ASYNC_PENDING_WRITES];
@@ -197,7 +203,8 @@ static DWORD WINAPI completer(void *arg)
 {
 	struct umd12_async *a = arg;
 	ID3D12Fence *inner = a->q->internal_fence;
-	UINT64 signalled = 0;
+	UINT64 signalled = 0, asked = 0;
+	BOOL lost = FALSE;
 
 	InterlockedExchange(&a->trial_ok, kernel_signal(a, 0));
 	SetEvent(a->ready);
@@ -207,22 +214,26 @@ static DWORD WINAPI completer(void *arg)
 	for (;;) {
 		UINT64 issued = (UINT64)InterlockedCompareExchange64(&a->issued, 0, 0);
 		UINT64 done = ID3D12Fence_GetCompletedValue(inner);
-		DWORD r;
-
 		LARGE_INTEGER before;
 
 		// Release completed write locks before waking dxgkrnl/DWM so DWM
 		// sees writers == 0 immediately when it latches the frame.
 		if (a->pending_write_count)
 			release_pending_writes(a, done);
-		if (umd12_stats_on && done > signalled) {
-			UINT64 v;
+		switch (umd12_async_next(done, signalled, issued, lost)) {
+		case UMD12_ASYNC_SIGNAL:
+			if (umd12_stats_on) {
+				UINT64 v;
 
-			for (v = signalled + 1; v <= done && done - signalled < 64; v++)
-				umd12_stats_gap(UMD12_GAP_INNER_DONE, us_since(&a->issued_at[v & 63]));
-			QueryPerformanceCounter(&before);
-		}
-		if (done > signalled && kernel_signal(a, done)) {
+				for (v = signalled + 1; v <= done && done - signalled < 64; v++)
+					umd12_stats_gap(UMD12_GAP_INNER_DONE, us_since(&a->issued_at[v & 63]));
+				QueryPerformanceCounter(&before);
+			}
+			if (!kernel_signal(a, done)) {
+				// Again after a pause, not in a spin.
+				WaitForSingleObject(a->wake, 1);
+				break;
+			}
 			if (umd12_stats_on) {
 				static LARGE_INTEGER last;
 				UINT64 v;
@@ -236,37 +247,36 @@ static DWORD WINAPI completer(void *arg)
 			}
 			signalled = done;
 			InterlockedExchange64(&a->signalled, (LONG64)signalled);
-		}
-		if (signalled >= issued) {
+			break;
+		case UMD12_ASYNC_IDLE:
 			if (a->stop) {
 				release_pending_writes(a, ~0ull);
 				return 0;
 			}
 			WaitForSingleObject(a->wake, INFINITE);
-			continue;
-		}
-		if (done > signalled) {
-			// The signal failed: again after a pause, not in a spin.
-			WaitForSingleObject(a->wake, 1);
-			continue;
-		}
-		if (FAILED(ID3D12Fence_SetEventOnCompletion(inner, signalled + 1, a->done))) {
-			WaitForSingleObject(a->wake, 1);
-			continue;
-		}
-		r = WaitForSingleObject(a->done, ASYNC_TIMEOUT_MS);
-		if (r == WAIT_OBJECT_0 || ID3D12Fence_GetCompletedValue(inner) > signalled)
-			continue;
-		// Ten seconds and nothing: as the drain gave up, so does this,
-		// for everything issued.
-		InterlockedIncrement(&a->timeouts);
-		umd12_count(UMD12_ST_MARK_TIMEOUTS, 1);
-		umd_logf("umd12 async: the device did not complete value %u of a queue in 10 s; %u marks completed "
-			 "unfinished", signalled + 1, issued - signalled);
-		release_pending_writes(a, issued);
-		if (kernel_signal(a, issued)) {
-			signalled = issued;
-			InterlockedExchange64(&a->signalled, (LONG64)signalled);
+			break;
+		case UMD12_ASYNC_WAIT:
+			// Once for each value: a registration stays until it is reached.
+			if (asked <= signalled) {
+				if (FAILED(ID3D12Fence_SetEventOnCompletion(inner, signalled + 1, a->done))) {
+					WaitForSingleObject(a->wake, 1);
+					break;
+				}
+				asked = signalled + 1;
+			}
+			if (WaitForSingleObject(a->done, ASYNC_LOOK_MS) != WAIT_OBJECT_0)
+				lost = umd12_inner_gpu_lost(a->q->dev);
+			break;
+		case UMD12_ASYNC_LOST:
+			InterlockedExchange(&a->lost, 1);
+			umd12_count(UMD12_ST_MARK_TIMEOUTS, 1);
+			umd_logf("umd12 async: value %u of a queue did not end; %u marks stay unfinished, the device is "
+				 "removed", signalled + 1, issued - signalled);
+			// The compositor must not wait for writes that never come.
+			release_pending_writes(a, ~0ull);
+			while (!a->stop)
+				WaitForSingleObject(a->wake, INFINITE);
+			return 0;
 		}
 	}
 }
@@ -361,9 +371,9 @@ void umd12_async_queue_start(UMD12_COMMAND_QUEUE *q)
 		return;
 	}
 	a->thread = CreateThread(NULL, 0, completer, a, 0, NULL);
-	if (!a->thread || WaitForSingleObject(a->ready, ASYNC_TIMEOUT_MS) != WAIT_OBJECT_0 || !a->trial_ok) {
+	if (!a->thread || WaitForSingleObject(a->ready, ASYNC_START_MS) != WAIT_OBJECT_0 || !a->trial_ok) {
 		umd_logf("umd12 async: the completer could not signal the fence; the queue drains after every submit");
-		if (a->thread && WaitForSingleObject(a->thread, ASYNC_TIMEOUT_MS) != WAIT_OBJECT_0)
+		if (a->thread && WaitForSingleObject(a->thread, ASYNC_START_MS) != WAIT_OBJECT_0)
 			return;	// still running: a is left to it
 		forget(a);
 		return;
@@ -393,8 +403,8 @@ void umd12_async_queue_stop(UMD12_COMMAND_QUEUE *q)
 	InterlockedExchange(&a->stop, 1);
 	SetEvent(a->wake);
 	q->async = NULL;
-	umd_logf("umd12 async: queue %X ends: %u marks, %u bound waits, %u completed by timeout, %u failed signals",
-		 (ULONG64)(ULONG_PTR)q, (ULONG64)a->marks, (ULONG64)a->bound_waits, (ULONG64)a->timeouts,
+	umd_logf("umd12 async: queue %X ends: %u marks, %u bound waits, %u lost, %u failed signals",
+		 (ULONG64)(ULONG_PTR)q, (ULONG64)a->marks, (ULONG64)a->bound_waits, (ULONG64)a->lost,
 		 (ULONG64)a->signal_failures);
 	umd_surfsync_log_stats("d3d12");
 	if (WaitForSingleObject(a->thread, ASYNC_STOP_MS) != WAIT_OBJECT_0) {
@@ -402,6 +412,10 @@ void umd12_async_queue_stop(UMD12_COMMAND_QUEUE *q)
 		return;
 	}
 	release_pending_writes(a, ~0ull);
+	// The program has destroyed the queue of a device it knows is removed.
+	// Its context still waits for values the GPU will not reach.
+	if (a->lost)
+		kernel_signal(a, ~0ull - 1);
 	forget(a);
 }
 
@@ -434,31 +448,29 @@ void umd12_async_release_write(UMD12_COMMAND_QUEUE *q, ULONG64 token, UINT64 mar
 	umd_surfsync_write_end(token);
 }
 
-// Waits on the CPU until the queue's internal fence reaches value, at most
-// the drain's 10 s. event: the caller's own auto-reset event.
+// Waits on the CPU until the queue's internal fence reaches value. FALSE when
+// it never will: the device is removed. event: the caller's own auto-reset
+// event.
 BOOL umd12_async_wait(UMD12_COMMAND_QUEUE *q, UINT64 value, HANDLE event)
 {
 	UINT64 done;
-	DWORD start;
 
 	if (!q || !q->internal_fence)
 		return FALSE;
 	done = ID3D12Fence_GetCompletedValue(q->internal_fence);
 	if (done >= value)
 		return done != ~0ull;	// device removed
-	start = GetTickCount();
 	if (!event || FAILED(ID3D12Fence_SetEventOnCompletion(q->internal_fence, value, event)))
 		return FALSE;
-	// A registration from a timed-out wait can signal late. The target
-	// stays registered, so keep the original deadline and check the fence.
+	// An older registration can signal late, so the fence decides.
 	for (;;) {
-		DWORD elapsed = GetTickCount() - start;
+		DWORD r = WaitForSingleObject(event, ASYNC_LOOK_MS);
 
-		if (elapsed >= ASYNC_TIMEOUT_MS || WaitForSingleObject(event, ASYNC_TIMEOUT_MS - elapsed) != WAIT_OBJECT_0)
-			return FALSE;
 		done = ID3D12Fence_GetCompletedValue(q->internal_fence);
 		if (done >= value)
 			return done != ~0ull;
+		if (r == WAIT_FAILED || umd12_inner_gpu_lost(q->dev))
+			return FALSE;
 	}
 }
 

@@ -116,6 +116,8 @@ uint64_t wm_kosm_allocated_bytes(void);
 uint64_t wm_kosm_completed(void);
 uint64_t wm_kosm_last_commit(void);
 uint64_t wm_kosm_next_commit_no(void);
+void wm_kosm_note_commit(uint64_t commit_no);
+bool wm_kosm_gpu_lost(void);
 uint64_t wm_kosm_destroy_commit_no(void);
 bool wm_kosm_has_uncommitted_work(void);
 void wm_kosm_uncommitted_inc(void);

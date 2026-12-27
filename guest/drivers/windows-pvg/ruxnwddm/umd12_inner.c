@@ -28,6 +28,7 @@ static HAS_KOSM_FEATURE has_timestamps;
 static HAS_KOSM_FEATURE has_logic_op;
 static HAS_KOSM_FEATURE has_mesh_range;
 static HAS_KOSM_FEATURE has_raytracing;
+static HAS_KOSM_FEATURE gpu_lost;
 static SURFACE_NEXT surface_next;
 static SURFACE_IMPORT_NEXT surface_import_next;
 static SURFACE_TOKEN surface_token;
@@ -101,6 +102,7 @@ static BOOL CALLBACK load12(PINIT_ONCE once, PVOID param, PVOID *context)
 	has_timestamps = (HAS_KOSM_FEATURE)(void *)GetProcAddress(wm, "RuxnKosmHasTimestamps");
 	has_mesh_range = (HAS_KOSM_FEATURE)(void *)GetProcAddress(wm, "RuxnKosmHasMeshRange");
 	has_raytracing = (HAS_KOSM_FEATURE)(void *)GetProcAddress(wm, "RuxnKosmHasRaytracing");
+	gpu_lost = (HAS_KOSM_FEATURE)(void *)GetProcAddress(wm, "RuxnKosmGpuLost");
 	surface_next = (SURFACE_NEXT)(void *)GetProcAddress(wm, "RuxnSurfaceNext");
 	surface_import_next = (SURFACE_IMPORT_NEXT)(void *)
 		GetProcAddress(wm, "RuxnSurfaceImportNext");
@@ -205,6 +207,20 @@ BOOL umd12_inner_work_lost(UMD12_DEVICE *dev)
 		umd_log("umd12 inner: device removed after lost work", 1);
 	}
 	return dev->removed;
+}
+
+// Asked while waiting for the GPU and before handing it more work. A commit
+// that does not end is lost work for every device of the process: each tells
+// its runtime once that it is removed.
+BOOL umd12_inner_gpu_lost(UMD12_DEVICE *dev)
+{
+	if (!dev || !gpu_lost || !gpu_lost())
+		return FALSE;
+	if (!InterlockedExchange(&dev->loss_told, 1)) {
+		dev->removed = TRUE;
+		umd12_error(dev, DXGI_ERROR_DEVICE_REMOVED, "GPU work that did not end");
+	}
+	return TRUE;
 }
 
 void umd12_lock(UMD12_DEVICE *dev)

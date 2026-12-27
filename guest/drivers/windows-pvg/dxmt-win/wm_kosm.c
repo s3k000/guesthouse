@@ -7,6 +7,7 @@
 #include "wm_kosm.h"
 #include "wm_kosm_sync.h"
 #include "wm_kosm_timeout.h"
+#include "wm_kosm_stall.h"
 #include "ruxnwddm_escape.h"
 #include "wm_kosm_open.h"
 
@@ -149,6 +150,58 @@ uint64_t wm_kosm_next_commit_no(void)
 	return __atomic_add_fetch(&next_commit_no, 1ull, __ATOMIC_ACQ_REL);
 }
 
+// Where the latest commits end in the ring, by number. The Mac has far fewer
+// in flight.
+static uint64_t commit_ends[512];
+static LONG gpu_lost, stall_looking;
+
+void wm_kosm_note_commit(uint64_t commit_no)
+{
+	__atomic_store_n(&commit_ends[commit_no % 512u], ring_head, __ATOMIC_RELEASE);
+}
+
+// False once the Mac refused the context or a commit never ended. From then on
+// nothing more reaches the ring, and memory of unfinished work is not reused.
+static bool ring_usable(void)
+{
+	return !__atomic_load_n(&gpu_lost, __ATOMIC_ACQUIRE) &&
+	       __atomic_load_n(&hdr->state, __ATOMIC_ACQUIRE) == KOSM_STATE_OK;
+}
+
+// Look every second or so while waiting for the GPU. True: this process's GPU
+// work is lost, and no value of unfinished work may be reported.
+bool wm_kosm_gpu_lost(void)
+{
+	static struct wm_stall stall;
+	static uint32_t limit_ms;
+
+	if (!hdr)
+		return false;
+	if (!ring_usable())
+		return true;
+	if (InterlockedExchange(&stall_looking, 1))
+		return false;
+	if (!limit_ms) {
+		// Lower only to try this path with a job that does end.
+		char text[32];
+		DWORD n = GetEnvironmentVariableA("RUXN_GPU_LOSS_MS", text, sizeof(text));
+
+		limit_ms = n && n < sizeof(text) ? wm_kosm_parse_timeout_ms(text) : WM_STALL_LIMIT_MS;
+	}
+	uint64_t last = wm_kosm_last_commit(), completed = wm_kosm_completed();
+	uint64_t end = __atomic_load_n(&commit_ends[(completed + 1) % 512u], __ATOMIC_ACQUIRE);
+	bool lost = wm_stall_look(&stall, GetTickCount64(), completed, last,
+				  __atomic_load_n(&hdr->consumed, __ATOMIC_ACQUIRE), end, limit_ms);
+
+	if (lost)
+		__atomic_store_n(&gpu_lost, 1, __ATOMIC_RELEASE);
+	InterlockedExchange(&stall_looking, 0);
+	if (lost)
+		pvg_log("FAILED: command buffer %llu of %llu did not end in %u ms; no more work is handed over",
+			(unsigned long long)completed + 1, (unsigned long long)last, limit_ms);
+	return lost;
+}
+
 bool wm_kosm_has_uncommitted_work(void)
 {
 	return __atomic_load_n(&uncommitted_work_cbs, __ATOMIC_ACQUIRE) != 0;
@@ -288,7 +341,7 @@ bool wm_kosm_has_error(char *why, size_t size)
 	if (!hdr)
 		return false;
 	st = __atomic_load_n(&hdr->state, __ATOMIC_ACQUIRE);
-	if (st == KOSM_STATE_OK)
+	if (ring_usable())
 		return false;
 	if (why && size)
 		snprintf(why, size, "kosm context state %u error %u op 0x%x detail %u",
@@ -329,21 +382,26 @@ static bool ring_wait_room(uint64_t need)
 	}
 	wm_kosm_publish();
 	start_ms = GetTickCount64();
-	limit_ms = wm_kosm_timeout_ms();
+	limit_ms = 2ull * WM_STALL_PREPARE_FACTOR * wm_kosm_timeout_ms();
 	for (;;) {
 		struct ruxnwddm_escape_kosm_wait w;
 		LONG st = 0;
 		uint64_t elapsed, rem_ms;
 
-		if (__atomic_load_n(&hdr->state, __ATOMIC_ACQUIRE) != KOSM_STATE_OK)
+		if (!ring_usable())
 			return false;
 		cached_tail = __atomic_load_n(&hdr->ring_tail, __ATOMIC_ACQUIRE);
 		if (ring_head - cached_tail <= ring_size - need)
 			return true;
+		// A record left out here may be the signal a fence waits for. So
+		// wait while the GPU gets on, and after that write nothing at all.
+		if (wm_kosm_gpu_lost())
+			return false;
 		elapsed = GetTickCount64() - start_ms;
 		if (elapsed >= limit_ms) {
 			pvg_log("FAILED: kosm ring_wait_room timed out after %llu ms",
 				(unsigned long long)elapsed);
+			__atomic_store_n(&gpu_lost, 1, __ATOMIC_RELEASE);
 			return false;
 		}
 		rem_ms = limit_ms - elapsed;
@@ -365,7 +423,7 @@ bool wm_kosm_ring_write(const void *rec, uint32_t bytes)
 
 	if (!hdr || !bytes || (bytes & 3) || bytes > ring_size / 2)
 		return false;
-	if (__atomic_load_n(&hdr->state, __ATOMIC_ACQUIRE) != KOSM_STATE_OK)
+	if (!ring_usable())
 		return false;
 	idx = (uint32_t)(ring_head & ring_mask);
 	if (bytes > ring_size - idx) {
@@ -405,7 +463,7 @@ bool wm_kosm_wait_value(uint32_t id, uint32_t serial, uint64_t *val_out, uint32_
 	for (unsigned i = 0; i < 400; i++) {
 		if (__atomic_load_n(&slot->serial, __ATOMIC_ACQUIRE) == serial)
 			goto done;
-		if (__atomic_load_n(&hdr->state, __ATOMIC_ACQUIRE) != KOSM_STATE_OK)
+		if (!ring_usable())
 			return false;
 		YieldProcessor();
 	}
@@ -418,7 +476,7 @@ bool wm_kosm_wait_value(uint32_t id, uint32_t serial, uint64_t *val_out, uint32_
 
 		if (__atomic_load_n(&slot->serial, __ATOMIC_ACQUIRE) == serial)
 			goto done;
-		if (__atomic_load_n(&hdr->state, __ATOMIC_ACQUIRE) != KOSM_STATE_OK)
+		if (!ring_usable())
 			return false;
 		elapsed = GetTickCount64() - start_ms;
 		if (elapsed >= limit_ms) {
@@ -534,7 +592,7 @@ static bool wait_region_ready(uint32_t reg_id, uint32_t serial,
 	for (unsigned i = 0; i < 400; i++) {
 		if (__atomic_load_n(&slot->serial, __ATOMIC_ACQUIRE) == serial)
 			goto done;
-		if (__atomic_load_n(&hdr->state, __ATOMIC_ACQUIRE) != KOSM_STATE_OK)
+		if (!ring_usable())
 			return false;
 		YieldProcessor();
 	}
@@ -547,7 +605,7 @@ static bool wait_region_ready(uint32_t reg_id, uint32_t serial,
 
 		if (__atomic_load_n(&slot->serial, __ATOMIC_ACQUIRE) == serial)
 			goto done;
-		if (__atomic_load_n(&hdr->state, __ATOMIC_ACQUIRE) != KOSM_STATE_OK)
+		if (!ring_usable())
 			return false;
 		elapsed = GetTickCount64() - start_ms;
 		if (elapsed >= limit_ms) {
@@ -708,7 +766,7 @@ static bool wait_stage_consumed(uint64_t ring_pos)
 		struct ruxnwddm_escape_kosm_wait w;
 		LONG st = 0;
 
-		if (__atomic_load_n(&hdr->state, __ATOMIC_ACQUIRE) != KOSM_STATE_OK)
+		if (!ring_usable())
 			return false;
 		elapsed = GetTickCount64() - start_ms;
 		if (elapsed >= limit_ms) {

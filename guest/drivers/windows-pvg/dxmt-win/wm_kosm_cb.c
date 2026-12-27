@@ -870,6 +870,7 @@ void wm_kosm_cb_commit(obj_handle_t cmdbuf)
 		cm.ref.region = cb->chunks[0].region;
 		cm.ref.offset = cb->chunks[0].offset;
 		if (wm_kosm_ring_write(&cm, sizeof(cm))) {
+			wm_kosm_note_commit(cno);
 			cb->commit_no = cno;
 			committed_cno = cno;
 		} else {
