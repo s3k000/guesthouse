@@ -37,6 +37,31 @@ body.append("""  call void @dx.op.rawBufferStore.i32(i32 140, %dx.types.Handle %
 """)
 shader('distance', 0x50065, cs[:cs.index(trace)] + '\n'.join(body) + cs[cs.index('\n!dx.shaderModel'):])
 
+# A ray from the buffer, so that nothing about it is known when converting:
+# origin, TMin, direction, TMax. The answer goes behind it.
+loads = """  %ray{0} = call %dx.types.ResRet.i32 @dx.op.rawBufferLoad.i32(i32 139, %dx.types.Handle %out, i32 {1}, i32 undef, i8 15, i32 4)
+"""
+def ray(call):
+    text = loads.format(0, 0) + loads.format(1, 16)
+    for i in range(8):
+        text += f"""  %w{i} = extractvalue %dx.types.ResRet.i32 %ray{i // 4}, {i % 4}
+  %f{i} = bitcast i32 %w{i} to float
+"""
+    head, tail = call.split('float ', 1)[0], call[call.rindex('float ') + 9:]
+    return text + head + ', '.join(f'float %f{i}' for i in range(8)) + tail
+load_type = """%dx.types.ResRet.i32 = type { i32, i32, i32, i32, i32 }
+declare %dx.types.ResRet.i32 @dx.op.rawBufferLoad.i32(i32, %dx.types.Handle, i32, i32, i8, i32)
+define void @"""
+shader('rays', 0x50065, cs[:cs.index(trace)].replace('define void @', load_type) + ray(trace) + """
+  %next = call i1 @dx.op.rayQuery_Proceed.i1(i32 180, i32 %q)
+  %t = call float @dx.op.rayQuery_StateScalar.f32(i32 200, i32 %q)
+  %d = bitcast float %t to i32
+  %s = call i32 @dx.op.rayQuery_StateScalar.i32(i32 184, i32 %q)
+  call void @dx.op.rawBufferStore.i32(i32 140, %dx.types.Handle %out, i32 32, i32 undef, i32 %d, i32 %s, i32 1, i32 0, i8 15, i32 4)
+  ret void
+}
+""" + cs[cs.index('\n!dx.shaderModel'):])
+
 # Every other read and both commits, before the first trace and after it. DXR
 # gives them no value there, but none may reach a Metal query without a scene.
 F32, I32, I1 = ('float', 'f32'), ('i32', 'i32'), ('i1', 'i1')
@@ -144,6 +169,14 @@ def variant(name, source, version=0x60063):
     code = (out / (name + '.dxil')).read_bytes()
     header = words(0x52585650, 1, 2, 0, 1, 4, 2, 0)
     (out / (name + '.rt')).write_bytes(header + exports + binding + words(len(code)) + code)
+
+# The same ray for TraceRay. Member 0 of the payload is set by Miss alone.
+source = Path(__file__).with_name('pipeline.ll').read_text().replace('define void @', load_type, 1)
+call = next(line for line in source.splitlines() if 'float %ox, float %oy' in line)
+source = source.replace(call, ray(call))
+source = source.replace('i32 %offset, i32 undef, i32 %a', 'i32 32, i32 undef, i32 %a')
+source = source.replace('%valid = icmp eq i32 %id, 123', '%valid = icmp ne i32 %id, 7')
+variant('rays-pipeline', source)
 
 # Each invocation of the inner loop is bounded at 80. The old guard
 # accumulated all 5120 iterations, skipping the final store to the UAV.
