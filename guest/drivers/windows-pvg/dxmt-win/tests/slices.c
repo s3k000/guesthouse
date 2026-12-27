@@ -6,12 +6,22 @@
 #include <d3dcompiler.h>
 
 static int failed;
+static UINT told; // wrong values printed since the last result
+
+// Whether a value is wrong. The first few are printed with their place.
+static UINT wrong(const char *value, UINT level, UINT z, UINT y, UINT x, UINT want, UINT got)
+{
+	if (got != want && told++ < 12)
+		printf("     %s, level or part %u, slice %u, y %u, x %u: wanted %u, got %u\n", value, level, z, y, x, want, got);
+	return got != want;
+}
 
 static void result(const char *what, UINT bad, UINT all)
 {
 	printf("%s %s", bad ? "FAIL" : "ok  ", what);
 	printf(bad ? ": %u of %u wrong\n" : "\n", bad, all);
 	failed += !!bad;
+	told = 0;
 }
 
 static int texture(struct ctx *c, D3D12_RESOURCE_DIMENSION dim, DXGI_FORMAT f, UINT side, UINT layers, UINT levels,
@@ -79,7 +89,7 @@ static int copy(struct ctx *c, const char *what, D3D12_RESOURCE_DIMENSION dim, D
 						if (!check)
 							*b = pattern(i, z, y, x);
 						else
-							all++, bad += *b != pattern(i, z, y, x);
+							all++, bad += wrong("byte", i, z, y, x, pattern(i, z, y, x), *b);
 					}
 		ID3D12Resource_Unmap(check ? back : up, 0, NULL);
 		if (check)
@@ -279,8 +289,10 @@ static int volume(struct ctx *c, const char *what, UINT level, UINT first, UINT 
 		// The old value of an atomic outside the view is not defined.
 		const UINT want[] = {in ? 9 : 0, side, side, VIEW, 500 + z, 507 + z};
 		const UINT got[] = {r[0][0], r[0][1], r[0][2], r[0][3], in ? r[2][0] : want[4], in ? r[3][0] : want[5]};
+		static const char *const value[] = {"read", "width", "height", "slices", "old value of add",
+						    "old value of compare and exchange"};
 		for (UINT i = 0; i < 6; i++, all++)
-			bad += got[i] != want[i];
+			bad += wrong(value[i], level, z, 0, 0, want[i], got[i]);
 	}
 	for (UINT i = 0; i < 2; i++)
 		for (UINT z = 0; z < DEEP >> i; z++)
@@ -291,7 +303,7 @@ static int volume(struct ctx *c, const char *what, UINT level, UINT first, UINT 
 
 					if (i == level && z >= first && z < first + VIEW)
 						want = z == first + 1 ? 77 : x || y ? 9 : 60 + z - first;
-					bad += row[x] != want;
+					bad += wrong("texel at the end", i, z, y, x, want, row[x]);
 				}
 	ID3D12Resource_Unmap(back, 0, NULL);
 	result(what, bad, all);
