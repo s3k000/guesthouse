@@ -158,6 +158,7 @@ static bool build(struct wm_kosm_enc *e, const struct pvg_rt_command *cmd, struc
 						     update ? src->span : size, plan.type, src);
 	if (!dst)
 		return false;
+	wm_rt_forget_size(dst);
 	dst->flags = plan.flags;
 	dst->count = plan.count;
 	dst->retained = plan.header;
@@ -201,7 +202,11 @@ static bool copy_structure(struct wm_kosm_enc *e, const struct pvg_rt_command *c
 	bool compact = cmd->operation == PVG_RT_COMPACT;
 	if (!src || cmd->src == cmd->dst || (compact && !(src->flags & KOSM_AS2_ALLOW_COMPACTION)))
 		return false;
+	// CLONE needs the full source size on Metal, even if an earlier
+	// COMPACT went to a pool before its smaller size was known. The
+	// application buffer only holds the retained header and captured data.
 	uint64_t size = src->size;
+	uint64_t span = src->span;
 	if (compact) {
 		struct object *o = get(cmd->dst_buffer, K_BUFFER);
 		if (!o)
@@ -209,15 +214,19 @@ static bool copy_structure(struct wm_kosm_enc *e, const struct pvg_rt_command *c
 		uint64_t offset = cmd->dst - o->u.kosm.gpu_address;
 		if (offset >= o->u.kosm.size)
 			return false;
-		if (o->u.kosm.size - offset < size)
+		uint64_t known = wm_rt_completed_size(src);
+		span = known ? known : src->retained;
+		if (known)
+			size = known;
+		else if (o->u.kosm.size - offset < size)
 			size = o->u.kosm.size - offset;
 	}
 	if (size < src->retained)
 		return false;
-	struct wm_rt_storage *dst = wm_rt_allocate(e->cb, cmd->dst_buffer, cmd->dst, size,
-						     compact ? src->retained : src->span, src->type, src);
-	if (!dst || dst->size < src->retained)
+	struct wm_rt_storage *dst = wm_rt_allocate(e->cb, cmd->dst_buffer, cmd->dst, size, span, src->type, src);
+	if (!dst)
 		return false;
+	wm_rt_forget_size(dst);
 	dst->retained = src->retained;
 	wm_rt_share_shape(dst, src);
 	if (src->type == KOSM_AS2_BOTTOM && !copy_bytes(e, cmd->dst + 64, cmd->src + 64, src->retained - 64))
@@ -298,20 +307,24 @@ static bool postbuild(struct wm_kosm_enc *e, const struct pvg_rt_command *cmd)
 		uint64_t params[] = {cmd->dst, wm_rt_export_bytes(src, serial), serial ? 2u : 1u, instances(src)};
 		return dispatch(e, RT_SIZE, params, sizeof(params), 1);
 	}
+	uint64_t query = cmd->dst;
 	if (!current) {
 		if (!(src->flags & KOSM_AS2_ALLOW_COMPACTION))
 			return false;
 		struct kosm_s_write_as_size *r = wm_kosm_stream_emit_fixed(e->cb, sizeof(*r));
 		if (!r)
 			return false;
+		uint64_t word = wm_rt_record_size(e->cb, src);
+		if (word)
+			query = word;
 		*r = (struct kosm_s_write_as_size){
 			.hdr = KOSM_HDR(KOSM_OP_S_WRITE_AS_SIZE, KOSM_WORDS(*r), 0),
-			.id = src->id, .dst = kosm_u64_make(cmd->dst),
+			.id = src->id, .dst = kosm_u64_make(query),
 		};
 		wm_kosm_emit_barrier(e->cb, KOSM_BARRIER_ENCODER_STAGES, KOSM_MTL_STAGE_AS, KOSM_MTL_STAGE_DISPATCH);
 	}
 	uint64_t minimum = src->retained;
-	uint64_t params[] = {cmd->dst, current && src->size > minimum ? src->size : minimum, current};
+	uint64_t params[] = {cmd->dst, current && src->size > minimum ? src->size : minimum, current, query};
 	return dispatch(e, RT_SIZE, params, sizeof(params), 1);
 }
 

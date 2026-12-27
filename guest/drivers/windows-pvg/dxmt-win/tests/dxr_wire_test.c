@@ -25,7 +25,8 @@ struct wm_kosm_obj {
 	struct wm_rt_storage *structures;
 };
 struct object { struct { struct wm_kosm_obj kosm; } u; };
-struct wm_kosm_cb { unsigned as_geometries, pending_for_compute, pending_for_render, has_as, failed; struct wm_rt_scratch *rt_scratch; struct wm_rt_storage *rt_replaced; };
+struct wm_kosm_cb { unsigned as_geometries, pending_for_compute, pending_for_render, has_as, failed; struct wm_rt_scratch *rt_scratch; struct wm_rt_storage *rt_replaced;
+	struct wm_rt_compaction *rt_sizes; };
 struct wm_kosm_enc { struct wm_kosm_cb *cb; unsigned sub_ops, has_pipeline; bool as_barrier; };
 struct wm_kosm_slab { int unused; };
 
@@ -39,7 +40,8 @@ static struct kosm_as_geometry geometry[8];
 static uint64_t values[MAX_IDS];
 static uint32_t ids, queries, creates, destroys, dispatches, barriers, queue_as, encoder_as;
 static uint32_t records[4096], words, refused, waits, reaps;
-static uint64_t retired_after;
+static uint64_t retired_after, completed, query_value;
+static uint64_t wm_kosm_completed(void) { return completed; }
 
 static bool wm_open_device(void) { return true; }
 static const struct kosm_device_page *wm_kosm_device_page(void) { return &page.dp; }
@@ -107,6 +109,11 @@ static bool wm_kosm_wait_value(uint32_t slot, uint32_t serial, uint64_t *result,
 static bool wm_kosm_shared_alloc(uint64_t bytes, uint64_t align, bool high, struct wm_kosm_slab **s,
 				  uint32_t *region, uint32_t *offset, uint32_t *len, uint64_t *gpu, void **mapped)
 {
+	if (align == 8) {
+		assert(bytes == 8 && !high);
+		*s = &slab; *region = 11; *offset = 0; *len = bytes; *gpu = 0x81000; *mapped = &query_value;
+		return true;
+	}
 	assert(bytes <= sizeof(geometry) && align == 4 && !high);
 	*s = &slab; *region = 11; *offset = 0; *len = bytes; *gpu = 0; *mapped = geometry;
 	return true;
@@ -370,6 +377,44 @@ int main(void)
 	wm_rt_retire(&cb, 13);
 	wm_rt_free_buffer(&buffer.u.kosm, 13);
 	assert(destroys == creates && !wm_rt_lookup(1, cmd.src));
+
+	// Compact into a large pool and clone into exactly the smaller
+	// size. Before the result is available, the host may need full-size
+	// private storage. A completed query lets it use the smaller size.
+	struct wm_kosm_cb owner = {0};
+	struct wm_kosm_enc pass = {.cb = &owner};
+	words = 0;
+	cmd = (struct pvg_rt_command){.dst = 0x10000, .dst_buffer = 1, .scratch = 0x20000,
+		.inputs = {.flags = 3, .count = 1, .geometries = &desc}};
+	wm_rt_encode(&pass, &cmd);
+	cmd.operation = PVG_RT_COMPACTED_SIZE;
+	cmd.src_buffer = 1;
+	cmd.src = 0x10000;
+	cmd.dst = 0x40000;
+	pos = words;
+	wm_rt_encode(&pass, &cmd);
+	size = (void *)(records + pos);
+	assert(kosm_u64_get(size->dst) == 0x81000);
+	query_value = 2048;
+	assert(!wm_rt_completed_size(wm_rt_lookup(1, cmd.src)));
+	wm_rt_retire(&owner, 15);
+	for (unsigned ready = 0; ready < 2; ++ready) {
+		completed = ready ? 15 : 14;
+		cmd.operation = PVG_RT_COMPACT;
+		cmd.src = 0x10000;
+		cmd.dst = 0x12000;
+		wm_rt_encode(&pass, &cmd);
+		uint64_t actual = ready ? 2048 : 4096;
+		assert(!owner.failed && wm_rt_lookup(1, cmd.dst)->size == actual);
+		cmd.operation = PVG_RT_CLONE;
+		cmd.src = cmd.dst;
+		cmd.dst = 0x1f800;
+		wm_rt_encode(&pass, &cmd);
+		assert(!owner.failed && wm_rt_lookup(1, cmd.dst)->size == actual);
+	}
+	wm_rt_retire(&owner, 16);
+	wm_rt_free_buffer(&buffer.u.kosm, 16);
+	assert(destroys == creates);
 
 	// Stream a 4 KiB structure up a 16 MiB pool in 256-byte steps.
 	// Every later build invalidates the preceding structure. The first

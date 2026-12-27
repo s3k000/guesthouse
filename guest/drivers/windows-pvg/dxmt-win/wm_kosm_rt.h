@@ -6,6 +6,7 @@
 // The GPU-visible header is written by a dispatch for every build and copy.
 struct wm_rt_storage {
 	struct wm_rt_storage *next, *bucket_next;
+	struct wm_rt_compaction *compaction;
 	struct wm_rt_shape *shape;
 	uint64_t buffer, va, size, token, resource_id, retained, span;
 	uint32_t id, type, flags, count;
@@ -19,6 +20,9 @@ struct wm_rt_storage *wm_rt_allocate(struct wm_kosm_cb *cb, obj_handle_t buffer,
 const struct pvg_rt_command *wm_rt_encode(struct wm_kosm_enc *e, const struct pvg_rt_command *cmd);
 void wm_rt_track_copy(obj_handle_t src, uint64_t src_offset, obj_handle_t dst, uint64_t dst_offset, uint64_t bytes);
 bool wm_rt_alloc_slab(struct wm_kosm_cb *cb, uint64_t length, uint64_t *gpu);
+uint64_t wm_rt_record_size(struct wm_kosm_cb *cb, struct wm_rt_storage *s);
+uint64_t wm_rt_completed_size(const struct wm_rt_storage *s);
+void wm_rt_forget_size(struct wm_rt_storage *s);
 void wm_rt_retire(struct wm_kosm_cb *cb, uint64_t after);
 bool wm_rt_alloc_scratch(struct wm_kosm_cb *cb, uint64_t length, uint64_t *gpu);
 

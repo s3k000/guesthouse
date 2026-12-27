@@ -24,6 +24,61 @@ WINEMETAL_API bool RuxnKosmHasRaytracing(void)
 	return ok;
 }
 
+// The compacted-size command writes one private, host-visible word.
+// The same dispatch which clamps it to the retained header writes the
+// application result. A subsequent COMPACT can shrink the Metal storage
+// if this query has already completed. Never wait or map the user's UAV.
+struct wm_rt_compaction {
+	struct wm_rt_compaction *next;
+	struct wm_kosm_slab *slab;
+	uint64_t *word, after;
+	uint32_t offset, length, refs;
+};
+
+static void release_size(struct wm_rt_compaction *q)
+{
+	if (q && !--q->refs) {
+		wm_kosm_shared_free_deferred(q->slab, q->offset, q->length, q->after);
+		free(q);
+	}
+}
+
+void wm_rt_forget_size(struct wm_rt_storage *s)
+{
+	release_size(s->compaction);
+	s->compaction = NULL;
+}
+
+uint64_t wm_rt_record_size(struct wm_kosm_cb *cb, struct wm_rt_storage *s)
+{
+	wm_rt_forget_size(s);
+	struct wm_rt_compaction *q = calloc(1, sizeof(*q));
+	uint32_t region;
+	uint64_t gpu;
+	void *mapped;
+	if (!q || !wm_kosm_shared_alloc(8, 8, false, &q->slab, &region, &q->offset, &q->length, &gpu, &mapped)) {
+		free(q);
+		return 0;
+	}
+	q->word = mapped;
+	*q->word = 0;
+	q->refs = 2;
+	q->next = cb->rt_sizes;
+	cb->rt_sizes = s->compaction = q;
+	return gpu;
+}
+
+uint64_t wm_rt_completed_size(const struct wm_rt_storage *s)
+{
+	const struct wm_rt_compaction *q = s->compaction;
+	if (!q || !q->after || wm_kosm_completed() < q->after)
+		return 0;
+	uint64_t size = *q->word;
+	if (!size || size > s->size)
+		return 0;
+	return size < s->retained ? s->retained : size;
+}
+
 // A deserialization has no application-provided scratch buffer. Small
 // requests fit in the command buffer slab. The largest structures need
 // a dedicated private allocation, retired with the owning submission.
@@ -50,6 +105,12 @@ bool wm_rt_alloc_scratch(struct wm_kosm_cb *cb, uint64_t length, uint64_t *gpu)
 
 void wm_rt_retire(struct wm_kosm_cb *cb, uint64_t after)
 {
+	while (cb->rt_sizes) {
+		struct wm_rt_compaction *q = cb->rt_sizes;
+		cb->rt_sizes = q->next;
+		q->after = after;
+		release_size(q);
+	}
 	// A commit on another queue can take last_commit + 1 while this
 	// buffer is still being encoded. Retire only on our own submission.
 	while (cb->rt_replaced) {
@@ -406,6 +467,7 @@ static void unlink_storage(struct wm_rt_storage *s)
 		link = &(*link)->bucket_next;
 	if (*link)
 		*link = s->bucket_next;
+	wm_rt_forget_size(s);
 	release_shape(s->shape);
 }
 

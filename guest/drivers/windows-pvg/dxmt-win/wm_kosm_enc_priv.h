@@ -42,6 +42,7 @@ struct wm_kosm_cb {
 
 	struct wm_rt_scratch *rt_scratch;
 	struct wm_rt_storage *rt_replaced;
+	struct wm_rt_compaction *rt_sizes;
 	struct kosm_inline_rec *inlines;
 	unsigned inline_count;
 	unsigned inline_cap;

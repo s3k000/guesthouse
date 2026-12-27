@@ -149,6 +149,17 @@ static inline void rt_repack(constant RTRepack &p, uint i) {
     dst[k] = src[k];
 }
 
+// Host compaction may be smaller than the header and contribution array.
+// Current size and serialization use an exact value. For a compacted size,
+// the raw word is also kept until the application reuses the source.
+static inline void rt_size(constant ulong *p) {
+  device ulong *dst = (device ulong *)p[0];
+  ulong size = p[2] ? p[1] : *(device ulong *)p[3];
+  *dst = size > p[1] ? size : p[1];
+  if (p[2] == 2)
+    dst[1] = p[3];
+}
+
 #ifdef __METAL_VERSION__
 [[kernel]] void ruxn_rt_prepare(constant RTParams &p [[buffer(0)]], uint i [[thread_position_in_grid]]) {
   rt_prepare(p, i);
@@ -176,12 +187,7 @@ static inline void rt_repack(constant RTRepack &p, uint i) {
   rt_repack(p, i);
 }
 
-// Host compaction may be smaller than the header and contribution array.
-// A current-size request supplies the exact size instead of a lower bound.
 [[kernel]] void ruxn_rt_size(constant ulong *p [[buffer(0)]]) {
-  device ulong *dst = (device ulong *)p[0];
-  *dst = p[2] ? p[1] : max(*dst, p[1]);
-  if (p[2] == 2)
-    dst[1] = p[3];
+  rt_size(p);
 }
 #endif

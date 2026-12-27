@@ -17,6 +17,18 @@ using ushort = unsigned short;
 
 int main()
 {
+	ulong output[2] = {}, raw = 88;
+	ulong size[4] = {(ulong)output, 160, 0, (ulong)&raw};
+	rt_size(size);
+	assert(output[0] == 160 && raw == 88);
+	raw = 2048;
+	rt_size(size);
+	assert(output[0] == raw);
+	size[2] = 2;
+	size[3] = 11;
+	rt_size(size);
+	assert(output[0] == 160 && output[1] == 11);
+
 	static_assert(sizeof(ulong) == 8 && sizeof(RTParams) == 64 && sizeof(RTRepack) == 32);
 	ulong child = 0x1234567887654321ul;
 	alignas(8) uint src[32] = {}, dst[36] = {}, header[50] = {}, clone[50] = {};
