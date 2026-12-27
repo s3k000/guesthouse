@@ -1,18 +1,24 @@
 // SPDX-License-Identifier: MIT
 // Bytes a tiled texture takes in a Metal heap, for GetResourceAllocationInfo.
-// The layout follows ail, Mesa's src/asahi/layout (MIT, Copyright 2022 Alyssa
-// Rosenzweig and Asahi Lina), whose cases come from Metal's own textures.
-// Nothing asks Metal: the bridge has no record for it, so this has to be an
-// upper bound. Too few bytes and Metal writes into the neighbour in the heap
-// without a word.
+//
+// Metal packs textures by its own heapTextureSizeAndAlign and does not say when
+// one runs into its neighbour. The bridge has no record to ask it, so the
+// answer is computed here. The rule gives Metal's own number for each of 2.2
+// million textures on an M6: all formats we place, every kind of texture,
+// levels, layers, samples and usage. tests/tex_sizes.m asks another Mac.
+//
+// The levels follow ail, Mesa's src/asahi/layout (MIT, Copyright 2022 Alyssa
+// Rosenzweig and Asahi Lina).
 
 #ifndef WM_KOSM_TEX_SIZE_H
 #define WM_KOSM_TEX_SIZE_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #define WM_TEX_PAGE	16384u	// one tile
 #define WM_TEX_LINE	128u	// between levels
+#define WM_TEX_PACKED	2048u	// where compressed data starts
 
 static inline uint64_t wm_tex_up(uint64_t v, uint64_t a)
 {
@@ -31,17 +37,19 @@ static inline uint32_t wm_tex_mip(uint32_t v, uint32_t level)
 
 struct wm_tex_shape {
 	uint32_t width, height;
-	uint32_t slices;	// array layers and cube faces, or the depth
+	uint32_t depth;		// of a volume, else 0
+	uint32_t layers;	// of an array or cube, faces counted, else 0
 	uint32_t levels, samples;
 	uint32_t block_bytes, block_edge;	// edge 1, or 4 for BC formats
+	bool stencil;		// a second plane with one byte a texel
 };
 
-// Bytes of the levels before `level` in one slice. Every level is in tiles of
-// one page, as wide as high or twice as wide, until the smaller side is less
-// than a tile. The levels from there on take powers of two.
-static inline uint64_t wm_tex_level_offset(const struct wm_tex_shape *s, uint32_t level)
+// Bytes of the levels before `level` in one slice, not compressed. Every level
+// is in tiles of one page, as wide as high or twice as wide, until the smaller
+// side is less than a tile. The levels from there on take powers of two.
+static inline uint64_t wm_tex_level_offset(const struct wm_tex_shape *s, uint32_t texel, uint32_t level)
 {
-	uint32_t bytes = wm_tex_pot(s->block_bytes * s->samples);
+	uint32_t bytes = wm_tex_pot(texel * s->samples);
 	uint32_t texels = 14 - (31 - __builtin_clz(bytes));
 	uint32_t tile_w = 1u << ((texels + 1) / 2), tile_h = 1u << (texels / 2);
 	uint32_t edge = s->block_edge;
@@ -78,34 +86,52 @@ static inline uint64_t wm_tex_level_offset(const struct wm_tex_shape *s, uint32_
 	return offset;
 }
 
-// The whole texture, with the compression data behind it: 8 bytes for each
-// 16x16 samples, both sides rounded up to a power of two. Whether Metal
-// compresses a texture is not known here, so count it always.
-static inline uint64_t wm_tex_bytes(const struct wm_tex_shape *s)
+static inline uint64_t wm_tex_plane(const struct wm_tex_shape *s, uint32_t texel, bool compressed)
 {
 	uint32_t side = s->width > s->height ? s->width : s->height;
-	side = s->slices > side ? s->slices : side;	// a volume's depth counts too
-	uint32_t chain = 32 - __builtin_clz(side);
-	uint32_t levels = s->levels > 1 ? (s->levels > chain ? s->levels : chain) : 1;
-	uint64_t slice = wm_tex_up(wm_tex_level_offset(s, levels), WM_TEX_PAGE);
-	uint32_t grid = s->samples > 1 ? 2 : 1, more = s->samples > 4 ? 2 : 1;
+	uint32_t slices = s->depth ? s->depth : s->layers ? s->layers : 1;
+	uint64_t slice = 0, packed = 0;
 
-	if (s->block_edge == 1)
-		for (uint32_t l = 0; l < levels; l++) {
-			uint32_t w = wm_tex_pot(wm_tex_mip(s->width, l) * grid * more);
-			uint32_t h = wm_tex_pot(wm_tex_mip(s->height, l) * grid);
+	side = s->depth > side ? s->depth : side;
+	// With more than one level Metal makes room for all there can be.
+	uint32_t levels = s->levels > 1 ? 32 - __builtin_clz(side) : 1;
 
-			slice += wm_tex_up((uint64_t)((w + 15) / 16) * ((h + 15) / 16) * 8, WM_TEX_LINE);
-		}
-	// Never less than what was reported before the tiles were counted, a page
-	// for each level at least: the layout is not measured on every GPU.
-	uint64_t plain = 0;
+	// Compression counts in a grid that each sample widens, and the second
+	// half of a 16 byte texel as well: 2 is 1x2, 4 is 2x2, 8 is 2x4, 16 is 4x4.
+	uint32_t parts = s->samples * (texel > 8 ? 2 : 1);
+	uint32_t w = s->width * (parts >= 16 ? 4 : parts >= 4 ? 2 : 1);
+	uint32_t h = s->height * (parts >= 8 ? 4 : parts >= 2 ? 2 : 1);
 
-	for (uint32_t l = 0; l < (s->levels ? s->levels : 1); l++)
-		plain += wm_tex_up((uint64_t)((wm_tex_mip(s->width, l) + s->block_edge - 1) / s->block_edge) *
-				   ((wm_tex_mip(s->height, l) + s->block_edge - 1) / s->block_edge) *
-				   s->block_bytes * s->samples, WM_TEX_PAGE);
-	return (slice > plain ? slice : plain) * s->slices;
+	compressed = compressed && s->block_edge == 1 && w >= 16 && h >= 16;
+	for (uint32_t l = 0; l < levels; l++) {
+		if (compressed && wm_tex_mip(w, l) >= 16 && wm_tex_mip(h, l) >= 16)
+			slice = wm_tex_up(slice, WM_TEX_PACKED);
+		slice += wm_tex_level_offset(s, texel, l + 1) - wm_tex_level_offset(s, texel, l);
+	}
+	// Behind the texels 8 bytes for each 16x16 of the grid, both sides a power
+	// of two, down to the level with less than one.
+	w = (uint32_t)wm_tex_up(w, 16);
+	h = (uint32_t)wm_tex_up(h, 16);
+	side = w > h ? w : h;
+	for (uint32_t l = 0; compressed && l < levels && side >> l >= 16; l++) {
+		packed += wm_tex_up((uint64_t)((wm_tex_pot(w) + 15) / 16) * ((wm_tex_pot(h) + 15) / 16) * 8, WM_TEX_LINE);
+		w = (w + 1) / 2;
+		h = (h + 1) / 2;
+	}
+	if (s->depth || s->layers)
+		slice = wm_tex_up(slice, levels > 1 && slice > WM_TEX_PAGE ? WM_TEX_PAGE :
+					 compressed ? WM_TEX_PACKED : WM_TEX_LINE);
+	return (slice + packed) * slices;
+}
+
+// Metal's number. It compresses depth always, and colour unless a view with
+// another format is allowed (MTLTextureUsagePixelFormatView). Compressed is
+// never the smaller one, for a caller that does not want to depend on that.
+static inline uint64_t wm_tex_bytes(const struct wm_tex_shape *s, bool compressed)
+{
+	uint64_t bytes = wm_tex_plane(s, s->block_bytes, compressed);
+
+	return s->stencil ? wm_tex_up(bytes, WM_TEX_PAGE) + wm_tex_plane(s, 1, compressed) : bytes;
 }
 
 #endif

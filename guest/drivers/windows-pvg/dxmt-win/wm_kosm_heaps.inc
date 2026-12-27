@@ -326,17 +326,23 @@ struct WMTSizeAndAlign wm_kosm_heap_tex_size_align(struct WMTTextureInfo *info)
 		return sa;
 	uint32_t bc = wm_kosm_bc_bytes(info->pixel_format);
 	uint32_t bpp = wm_kosm_bpp(info->pixel_format);
+	bool stencil = wm_base_format(info->pixel_format) == WMTPixelFormatDepth32Float_Stencil8;
+	uint32_t slices = tex_slices_of(info);
 	struct wm_tex_shape shape = {
 		.width = info->width ? info->width : 1,
 		.height = info->height ? info->height : 1,
-		.slices = info->type == WMTTextureType3D && info->depth ? info->depth : tex_slices_of(info),
+		.depth = info->type == WMTTextureType3D ? info->depth ? info->depth : 1 : 0,
+		.layers = info->type == WMTTextureType3D ? 0 : slices,
 		.levels = info->mipmap_level_count,
 		.samples = info->sample_count ? info->sample_count : 1,
 		// A format not known here: the largest texel there is.
-		.block_bytes = bc ? bc : bpp ? bpp : 16,
+		.block_bytes = bc ? bc : stencil ? 4 : bpp ? bpp : 16,
 		.block_edge = bc ? 4 : 1,
+		.stencil = stencil,
 	};
-	uint64_t total = align_up(wm_tex_bytes(&shape) + 65536u, 65536u);
+	// Compressed whatever the usage says, as other chips decide otherwise,
+	// and 64 KiB to spare, as the rule is measured on the M6 only.
+	uint64_t total = align_up(wm_tex_bytes(&shape, true) + 65536u, 65536u);
 
 	sa.size = total > 0xffffffffULL ? 0xffffffffu : (uint32_t)total;
 	return sa;
