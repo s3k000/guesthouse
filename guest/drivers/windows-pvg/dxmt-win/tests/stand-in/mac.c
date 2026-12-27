@@ -13,7 +13,7 @@
 #define MOST_IDS (1u << 20)
 #define WORK 65536u
 
-_Atomic unsigned stand_in_scale = 40, mac_build_ms, mac_map_ms, mac_faults, mac_commits, mac_pipelines, mac_libraries, mac_regions, mac_ring_waits, mac_heaps, log_failed;
+_Atomic unsigned stand_in_scale = 40, mac_build_ms, mac_map_ms, mac_faults, mac_commits, mac_pipelines, mac_libraries, mac_regions, mac_ring_waits, mac_heaps, mac_textures, log_failed;
 _Atomic uint64_t mac_blocked;
 _Atomic bool mac_hangs;
 
@@ -144,6 +144,7 @@ static void decode(const uint32_t *rec, uint64_t from)
 	case KOSM_OP_CREATE_TEXTURE: {
 		const struct kosm_create_texture *t = (const void *)rec;
 		made(t->id);
+		mac_textures++;
 		if (!(t->flags & KOSM_TEXTURE_HEAP) && t->memory.region < REGIONS)
 			texture_over(t->id, t->memory.region);
 		answer(t->id, t->serial, t->id + 7ull);

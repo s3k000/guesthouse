@@ -632,6 +632,62 @@ static void *pooled_heap(void *unused)
 	return (void *)(uintptr_t)MTLDevice_newHeap(0, &info);
 }
 
+static obj_handle_t no_library;	// asks for the driver's own functions
+static void *own_function(void *name)
+{
+	return (void *)(uintptr_t)MTLLibrary_newFunction(no_library, name);
+}
+
+static void *pass_without_targets(void *unused)
+{
+	struct WMTRenderPassInfo info = { .render_target_width = 128, .render_target_height = 128 };
+	obj_handle_t pool = NSAutoreleasePool_alloc_init(), cb = MTLCommandQueue_commandBuffer(queue);
+	obj_handle_t enc = MTLCommandBuffer_renderCommandEncoder(cb, &info);
+
+	check(enc, "no pass");
+	MTLCommandEncoder_endEncoding(enc);
+	MTLCommandBuffer_commit(cb);
+	NSObject_release(pool);
+	return unused;
+}
+
+// The same for the driver's own library, whose bytes wait for room behind a
+// build, and for the target of passes that have none.
+static void one_makes_the_drivers_own(void)
+{
+	static char *const names[] = { "ruxn_rt_prepare", "ruxn_rt_repack", "ruxn_rt_size", "ruxn_rt_copy" };
+	obj_handle_t data = DispatchData_alloc_init(0, 0), err = 0;
+	pthread_t t[4];
+
+	no_library = MTLDevice_newLibrary(0, data, &err);
+	begin_build();
+	pthread_t loader = start(load_shaders, NULL);
+
+	Sleep(4000);
+	check(!loader_done, "the staging ring did not fill");
+	for (int i = 0; i < 4; i++)
+		t[i] = start(own_function, names[i]);
+	for (int i = 0; i < 4; i++) {
+		void *f;
+
+		pthread_join(t[i], &f);
+		check(f, "no function of the driver's own");
+	}
+	pthread_join(loader, NULL);
+	mac_check_quiet();
+	printf("     %u libraries of the driver's own", mac_libraries - 61);
+	check(mac_libraries == 62, "the driver's library made too often");
+	unsigned textures = mac_textures;
+
+	mac_blocked = GetTickCount64() + 4000;
+	for (int i = 0; i < 4; i++)
+		t[i] = start(pass_without_targets, NULL);
+	for (int i = 0; i < 4; i++)
+		pthread_join(t[i], NULL);
+	printf(", %u textures\n", mac_textures - textures);
+	check(mac_textures == textures + 1, "a target made too often");
+}
+
 static void one_makes_it(void)
 {
 	static const struct { void *(*make)(void *); void *arg; unsigned threads, regions, heaps; } turns[] = {
@@ -735,6 +791,7 @@ int main(int argc, char **argv)
 		{ "threads that need new shared memory at once", slabs_at_once },
 		{ "threads that need new private memory at once", private_slabs_at_once },
 		{ "one of many threads makes what all need", one_makes_it },
+		{ "the same for what the driver itself needs", one_makes_the_drivers_own },
 		{ "threads that replace each other's structures", structures_replaced },
 		{ "the same, second half", structures_replaced, false, NULL, 1 },
 		{ "views of two heaps in one place of the table", views_kept, false, "2" },
