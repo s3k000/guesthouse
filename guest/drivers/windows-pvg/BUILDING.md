@@ -151,6 +151,14 @@ texture arrays, samplers and UAVs. An any-hit shader counts ignored
 intersections on a shared edge and two separate surfaces two ULPs apart.
 The indirect test checks the command count, overflow and root updates.
 
+To check the lifetime of the compiled shader copies on Windows, build
+the test with the matching llvm-mingw target and run it beside the local
+`winemetal.dll` (`winemetal32.dll` on x86). It creates and releases 4096
+copies and checks process memory without opening the GPU.
+
+    aarch64-w64-mingw32-clang -std=c11 -O2 -Wall -Wextra -Werror \
+        dxmt-win/tests/wm_data_test.c -o wm_data_test.exe -lpsapi
+
 The installed Windows driver offers experimental DXR 1.1 only when
 `RUXN_RAYTRACING=1` is set before device creation. The adapter requires
 Kosmodrom 1.12 with ray queries, RT v2 structures and render-stage
