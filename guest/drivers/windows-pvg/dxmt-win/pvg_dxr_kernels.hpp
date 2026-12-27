@@ -6,6 +6,7 @@
 #pragma once
 #include "pvg_dxr_pipeline.h"
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -206,6 +207,7 @@ template <typename Pipeline> struct DXRKernel {
   enum { New, Building, Ready, Failed } state = New;
   unsigned users = 0;
   bool queued = false;
+  std::atomic<bool> launched = false;
 };
 
 // Somebody who needs a kernel. The last one waits for a thread that still
@@ -363,7 +365,9 @@ public:
   // A shader that was launched once will be again, also from the next object
   // that has it.
   void
-  launched(const Kernel &k) {
+  launched(Kernel &k) {
+    if (k.launched.exchange(true))
+      return;
     if (auto shader = generator(k.parts, k.only); shader.first) {
       std::lock_guard guard(lock_);
       launched_.insert(std::move(shader));
