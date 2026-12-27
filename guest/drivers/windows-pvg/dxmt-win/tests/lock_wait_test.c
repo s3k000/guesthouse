@@ -308,6 +308,56 @@ static void mac_that_hangs(void)
 	printf("     given up after %llu s\n", (unsigned long long)ms / 1000);
 }
 
+// A texture over a buffer's bytes is the last to hold the buffer.
+static obj_handle_t texture_over_bytes(uint64_t length)
+{
+	struct WMTTextureInfo info = texture_info(64);
+	obj_handle_t b = new_buffer(length, false), t;
+
+	info.type = WMTTextureTypeTextureBuffer;
+	info.height = 1;
+	t = MTLBuffer_newTexture(b, &info, 0, 256);
+	check(b && t, "no texture over a buffer");
+	NSObject_release(b);
+	return t;
+}
+
+// Both go at once: the bytes only after the Mac heard of the texture, whether
+// it reads slowly or the ring has no room to tell it.
+static void textures_over_bytes(void)
+{
+	enum { MANY = 30000 };	// more than the ring has room to tell of at once
+	static obj_handle_t fences[MANY], over[2][20];
+	unsigned regions;
+
+	NSObject_release(new_buffer(1000, false));	// one piece of shared memory is kept
+	NSObject_release(commit(0));
+	mac_check_quiet();
+	regions = mac_regions;
+	for (unsigned i = 0; i < MANY; i++)
+		fences[i] = MTLDevice_newFence(0);
+	for (unsigned i = 0; i < 40; i++)
+		over[i / 20][i % 20] = texture_over_bytes(i % 2 ? 5u << 20 : 4u << 20);
+	mac_blocked = GetTickCount64() + 2000;	// the ring has room
+	for (unsigned i = 0; i < 20; i++)
+		NSObject_release(over[0][i]);
+	NSObject_release(commit(0));
+	mac_check_quiet();
+	begin_build();
+	for (unsigned i = 0; i < MANY; i++)
+		NSObject_release(fences[i]);
+	for (unsigned i = 0; i < 20; i++)
+		NSObject_release(over[1][i]);
+	mac_check_quiet();
+	for (unsigned i = 0; i < 8; i++) {
+		NSObject_release(commit(0));
+		mac_check_quiet();
+		Sleep(300);
+	}
+	printf("     %u regions, %u before\n", (unsigned)mac_regions, regions);
+	check(mac_regions <= regions, "memory not given back");
+}
+
 // Everything at once, against a Mac that is slow by turns.
 static uint32_t next(uint32_t *s) { return *s = *s * 1664525u + 1013904223u, *s >> 8; }
 
@@ -355,7 +405,7 @@ static void *any_work(void *arg)
 		if (*h)
 			NSObject_release(*h);
 		*h = 0;
-		switch (next(&seed) % 12) {
+		switch (next(&seed) % 13) {
 		case 0: check(new_pipeline(1 + next(&seed) % 900000, i), "no pipeline"); break;
 		case 1: *h = commit(0); break;
 		case 2: *h = new_texture(1 + next(&seed) % 64); check(*h, "no texture"); break;
@@ -399,6 +449,7 @@ static void *any_work(void *arg)
 			NSObject_release(cb);
 			break;
 		}
+		case 11: *h = texture_over_bytes(1 + next(&seed) % 6000000); break;
 		default: MTLSharedEvent_signalValue(event, i); MTLSharedEvent_signaledValue(event); break;
 		}
 	}
@@ -555,6 +606,7 @@ int main(int argc, char **argv)
 		{ "threads that need new private memory at once", private_slabs_at_once },
 		{ "threads that replace each other's structures", structures_replaced },
 		{ "views of two heaps in one place of the table", views_kept, false, "2" },
+		{ "textures over bytes that go with them", textures_over_bytes },
 		{ "everything at once", everything_at_once },
 	};
 	int failed = 0, only = argc > 1 ? atoi(argv[1]) : -1;

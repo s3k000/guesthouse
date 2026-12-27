@@ -79,6 +79,7 @@ static volatile uint64_t *events;
 static uint32_t values_count, events_count;
 
 static uint64_t ring_head, cached_tail, next_commit_no;
+static uint64_t destroys_end;	// in the ring, of the last object told to go
 static unsigned uncommitted_work_cbs;
 static uint32_t vs_table_id, fs_table_id, cs_table_id, os_table_id, ms_table_id;
 static uint32_t resolve_fence_id, kosm_version;
@@ -105,7 +106,8 @@ static uint32_t next_event_slot;
 static struct wm_kosm_slab slabs[MOST_SLABS];
 static struct retire_item *retires;
 static unsigned heap_slabs;
-static uint64_t next_heap_check;
+static uint64_t next_slab_check;
+static bool slabs_empty;	// some may be
 static unsigned retire_count, retire_cap;
 static uint64_t retire_earliest = UINT64_MAX;
 
@@ -402,6 +404,14 @@ static bool ring_has(uint32_t bytes)
 static bool ring_has_most(void) { return !ring_usable() || ring_has(ring_size / 4); }
 bool wm_kosm_ring_spare(void) { return !ring_usable() || ring_has(ring_size / 8); }
 
+// The Mac reads the kernel's ring, with the regions that go, before this one.
+// So a region goes only when the Mac has read of all objects that went before
+// it: a texture may lie on it.
+static bool destroys_read(void)
+{
+	return !ring_usable() || __atomic_load_n(&hdr->ring_tail, __ATOMIC_ACQUIRE) >= destroys_end;
+}
+
 // winemetal's one lock is let go while a thread sleeps for the Mac. That can
 // take as long as a pipeline build, minutes, and the other threads have work of
 // their own. Whoever calls something that waits must bear that others make,
@@ -498,6 +508,8 @@ bool wm_kosm_ring_write(const void *rec, uint32_t bytes)
 	uint32_t op = kosm_hdr_op(*(const uint32_t *)rec);
 	if (op == KOSM_OP_QUEUE_WAIT || op == KOSM_OP_QUEUE_WAIT_CTX || op == KOSM_OP_QUEUE_WAIT_GATE)
 		waits_ahead++;
+	else if (op == KOSM_OP_DESTROY)
+		destroys_end = ring_head;
 	return true;
 }
 
@@ -706,6 +718,8 @@ bool wm_kosm_region_alloc_guest(uint64_t size, bool wc, bool streams,
 	struct ruxnwddm_escape_kosm_region reg;
 	uint64_t gpu_base = 0;
 
+	if (connected)
+		wm_kosm_reap();	// first take back what is free by now
 	memset(&reg, 0, sizeof(reg));
 	reg.size = align_up_u64(size ? size : KOSM_HOST_PAGE, KOSM_HOST_PAGE);
 	reg.kind = KOSM_REGION_GUEST;

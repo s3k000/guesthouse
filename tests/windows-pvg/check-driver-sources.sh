@@ -77,6 +77,7 @@ sed -n '/^enum wm_kosm_subkind {/,/^};/p; /^struct wm_kosm_slab;$/p; /^struct wm
 		/^uint64_t wm_kosm_last_commit(/,/^}/p
 		/^static struct wm_commits commits;/p; /^static uint32_t waits_ahead;/p
 		/^uint64_t wm_kosm_next_commit_no(/,/^}/p
+		/^void wm_kosm_destroy_id_now(/,/^}/p
 		/^bool wm_kosm_has_uncommitted_work(/,/^uint32_t wm_kosm_vs_table(/ { /^uint32_t wm_kosm_vs_table(/!p; }' "$wm/wm_kosm.c"
 	cat "$wm/wm_kosm_slabs.inc"
 	cat "$wm/wm_kosm_placed.inc"
