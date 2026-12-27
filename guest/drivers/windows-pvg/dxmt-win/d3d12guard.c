@@ -12,8 +12,8 @@
 //            submitting, so one of its calls tells the runtime of the loss.
 //   wait     the same, but the program only waits for its fence. The runtime
 //            has to be told on a thread of its own.
-// submit and wait expect a removed device, a fence at UINT64_MAX and a waiter
-// that wakes. Exit code: 0 as expected, 1 no setup, 2 not as expected, 3 the
+// submit and wait expect a removed device, a fence at UINT64_MAX, a waiter that
+// wakes and a queue that can be released. Exit code: 0 as expected, 1 no setup, 2 not as expected, 3 the
 // waiter still slept after 15 s, 4 ended by the watchdog after 40 s.
 
 #include "d3d12util.h"
@@ -310,6 +310,14 @@ static int loss(BOOL submit)
 	}
 	BOOL ok = value == UINT64_MAX && reason != S_OK && (!submit || (lost && ran[0] <= sent_at_loss));
 
+	// A queue whose kernel context still waits must not hold up the program.
+	printf("the queue and the device go\n");
+	start = ms();
+	ID3D12CommandQueue_Release(c.queue);
+	ID3D12Fence_Release(fence);
+	ID3D12Device_Release(c.dev);
+	printf("gone after %.0f ms\n", ms() - start);
+	ok = ok && ms() - start < 3000;
 	printf("%s\n", ok ? "PASS" : "FAIL");
 	return ok ? 0 : 2;
 }
