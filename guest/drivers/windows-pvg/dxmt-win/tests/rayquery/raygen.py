@@ -15,12 +15,13 @@ tools, out = map(Path, sys.argv[1:])
 converter = os.environ.get('AIRCONVTEST', tools / 'airconv-mac/bin/airconvtest')
 RAYGEN, INTERSECTION, ANY, CLOSEST, MISS, CALLABLE = range(7, 13)
 stages = {'Full': RAYGEN, 'Shadow': RAYGEN, 'Opaque': RAYGEN, 'Dynamic': RAYGEN, 'Partly': RAYGEN, 'Endless': RAYGEN,
-          'Clear': RAYGEN, 'ClosestA': CLOSEST, 'ClosestB': CLOSEST, 'AnyA': ANY, 'AnyB': ANY,
+          'Clear': RAYGEN, 'Inline': RAYGEN, 'ClosestA': CLOSEST, 'ClosestB': CLOSEST, 'AnyA': ANY, 'AnyB': ANY,
           'MissA': MISS, 'MissB': MISS, 'CallA': CALLABLE}
 # What each may run, by reading raygen.ll.
 hits = {ANY, CLOSEST, MISS, INTERSECTION}
 runs = {'Full': hits, 'Shadow': hits - {CLOSEST}, 'Opaque': hits - {ANY}, 'Dynamic': hits,
-        'Partly': hits - {CLOSEST}, 'Endless': hits, 'Clear': set(), 'ClosestA': hits | {CALLABLE}, 'MissB': hits - {CLOSEST}}
+        'Partly': hits - {CLOSEST}, 'Endless': hits, 'Inline': hits, 'Clear': set(),
+        'ClosestA': hits | {CALLABLE}, 'MissB': hits - {CLOSEST}}
 
 
 def words(*v):

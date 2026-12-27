@@ -24,7 +24,7 @@ struct args {
 	struct dispatch *dispatch;
 };
 
-#define KERNELS(X) X(all) X(Full) X(Shadow) X(Opaque) X(Dynamic) X(Partly) X(Endless) X(Clear)
+#define KERNELS(X) X(all) X(Full) X(Shadow) X(Opaque) X(Dynamic) X(Partly) X(Endless) X(Clear) X(Inline)
 #define DECLARE(name) extern void run_##name(struct args *), run_##name##_shared(struct args *);
 KERNELS(DECLARE)
 
@@ -191,11 +191,12 @@ int main(void)
 {
 #define ROW(name) {#name, {run_##name, run_##name##_shared}},
 	static const struct { const char *name; void (*run[2])(struct args *); } kernels[] = {KERNELS(ROW)};
-	unsigned failed = 0, different[8] = {0}, most = 0, cases = 0;
-	uint32_t last[8] = {0};
+	enum { Count = sizeof(kernels) / sizeof(*kernels), Endless = 6, Clear, Inline };
+	unsigned failed = 0, different[Count] = {0}, most = 0, cases = 0;
+	uint32_t last[Count] = {0};
 
-	for (unsigned k = 1; k < 8; k++)
-		for (uint32_t i = 0; i < (k == 6 ? 50 : 10000); i++) {
+	for (unsigned k = 1; k < Count; k++)
+		for (uint32_t i = 0; i < (k == Endless ? 50 : 10000); i++) {
 			struct result all = run(kernels[0].run[0], kernels[k].name, i, i % 32);
 			struct result one[3] = {run(kernels[k].run[0], kernels[k].name, i, i % 32),
 						run(kernels[k].run[1], kernels[k].name, i, i % 32),
@@ -211,23 +212,26 @@ int main(void)
 					       kernels[k].name, j, i, r.out[0], r.out[1], r.out[2], r.out[3], r.rays,
 					       all.out[0], all.out[1], all.out[2], all.out[3], all.rays);
 			}
+			// A query is new each time round its loop.
+			if (k == Inline && all.out[3] && failed++ < 5)
+				printf("FAIL Inline, scene %u: a new query knows a hit\n", i);
 			different[k] += all.out[1] != last[k];
 			last[k] = all.out[1];
 			most = all.rays > most ? all.rays : most;
 		}
 	// A record of another shader, of none and of one nobody knows
-	for (unsigned k = 1; k < 16; k++)
-		for (unsigned j = 0; j < 10; j++) {
-			const char *record = j < 8 ? kernels[j].name : j == 8 ? "" : "MissA";
+	for (unsigned k = 1; k < 2 * Count; k++)
+		for (unsigned j = 0; j < Count + 2; j++) {
+			const char *record = j < Count ? kernels[j].name : j == Count ? "" : "MissA";
 			struct result r = run(kernels[k / 2].run[k % 2], record, 1, 1);
 			bool ran = r.rays || r.out[0];
 
-			if (k < 2 ? (j == 0 || j > 7) && (ran || r.foreign) : j != k / 2 && (r.foreign != 1 || ran))
+			if (k < 2 ? (!j || j >= Count) && (ran || r.foreign) : j != k / 2 && (r.foreign != 1 || ran))
 				failed++, printf("FAIL %s ran with the record of %s\n", kernels[k / 2].name, record);
 		}
 	// The scenes must be able to tell shaders apart.
-	for (unsigned k = 1; k < 7; k++)
-		if (different[k] < (k == 6 ? 40 : 2500))
+	for (unsigned k = 1; k < Count; k++)
+		if (k != Clear && different[k] < (k == Endless ? 40 : 2500))
 			failed++, printf("FAIL %s gave only %u different values\n", kernels[k].name, different[k]);
 	if (faults)
 		failed++, printf("FAIL %u calls Metal does not define\n", faults);

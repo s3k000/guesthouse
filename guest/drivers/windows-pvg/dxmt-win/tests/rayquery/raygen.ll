@@ -26,10 +26,15 @@ declare void @dx.op.ignoreHit(i32)
 declare void @dx.op.acceptHitAndEndSearch(i32)
 declare void @dx.op.callShader.Payload(i32, i32, %Payload*)
 declare %CB @dx.op.cbufferLoadLegacy.i32(i32, %dx.types.Handle, i32)
+declare i32 @dx.op.allocateRayQuery(i32, i32)
+declare void @dx.op.rayQuery_TraceRayInline(i32, i32, %dx.types.Handle, i32, i32, float, float, float, float, float, float, float, float)
+declare i1 @dx.op.rayQuery_StateScalar.i1(i32, i32)
+declare i32 @dx.op.rayQuery_StateScalar.i32(i32, i32)
+declare float @dx.op.rayQuery_StateScalar.f32(i32, i32)
+declare void @dx.op.rayQuery_CommitNonOpaqueTriangleHit(i32, i32)
 declare void @dx.op.rawBufferStore.i32(i32, %dx.types.Handle, i32, i32, i32, i32, i32, i32, i8, i32)
 
-; Two sites, one of them in a loop, with a value alive across both. The output
-; is found between them and used behind the second.
+; Two sites, one of them in a loop, with a value alive across both.
 ; The output is found between the sites and used behind the second.
 define void @Full() {
   %s = load %Scene, %Scene* @scene
@@ -153,6 +158,69 @@ define void @Clear() {
   ret void
 }
 
+; Inline queries beside TraceRay: one is alive across both sites, the other is
+; declared in the loop and new each time round, so it knows no hit before its ray.
+define void @Inline() {
+  %s = load %Scene, %Scene* @scene
+  %as = call %dx.types.Handle @dx.op.createHandleForLib.Scene(i32 160, %Scene %s)
+  %p = alloca %Payload
+  store %Payload zeroinitializer, %Payload* %p
+  %mark = getelementptr %Payload, %Payload* %p, i32 0, i32 0
+  %q = call i32 @dx.op.allocateRayQuery(i32 178, i32 0)
+  call void @dx.op.rayQuery_TraceRayInline(i32 179, i32 %q, %dx.types.Handle %as, i32 0, i32 255, float 0.0, float 0.0, float 0.0, float 0.0, float 0.0, float 0.0, float 1.0, float 9.0)
+  br label %look
+look:
+  %found = call i1 @dx.op.rayQuery_StateScalar.i1(i32 180, i32 %q)
+  br i1 %found, label %take, label %loop
+take:
+  call void @dx.op.rayQuery_CommitNonOpaqueTriangleHit(i32 182, i32 %q)
+  br label %look
+loop:
+  %i = phi i32 [ 0, %look ], [ %next, %traced ]
+  %sum = phi i32 [ 0, %look ], [ %more, %traced ]
+  %known = phi i32 [ 0, %look ], [ %know, %traced ]
+  %r = call i32 @dx.op.allocateRayQuery(i32 178, i32 1)
+  %early = call i32 @dx.op.rayQuery_StateScalar.i32(i32 184, i32 %r)
+  %know = add i32 %known, %early
+  %odd = trunc i32 %i to i1
+  br i1 %odd, label %without, label %with
+with:
+  call void @dx.op.rayQuery_TraceRayInline(i32 179, i32 %r, %dx.types.Handle %as, i32 0, i32 255, float 0.0, float 0.0, float 0.0, float 0.0, float 0.0, float 0.0, float 1.0, float 9.0)
+  %any = call i1 @dx.op.rayQuery_StateScalar.i1(i32 180, i32 %r)
+  br label %without
+without:
+  call void @dx.op.traceRay.Payload(i32 157, %dx.types.Handle %as, i32 0, i32 255, i32 0, i32 1, i32 0, float 0.0, float 0.0, float 0.0, float 0.0, float 0.0, float 0.0, float 1.0, float 9.0, %Payload* %p)
+  br label %traced
+traced:
+  %seen = load i32, i32* %mark
+  %status = call i32 @dx.op.rayQuery_StateScalar.i32(i32 184, i32 %r)
+  %prim.t = call float @dx.op.rayQuery_StateScalar.f32(i32 200, i32 %r)
+  %prim = fptoui float %prim.t to i32
+  %a = mul i32 %sum, 7
+  %b = add i32 %a, %seen
+  %c = mul i32 %b, 5
+  %d = add i32 %c, %status
+  %e = mul i32 %d, 17
+  %more = add i32 %e, %prim
+  %next = add i32 %i, 1
+  %again = icmp ult i32 %next, 4
+  br i1 %again, label %loop, label %after
+after:
+  call void @dx.op.traceRay.Payload(i32 157, %dx.types.Handle %as, i32 16, i32 255, i32 1, i32 1, i32 1, float 0.0, float 0.0, float 0.0, float 0.0, float 0.0, float 0.0, float 1.0, float 9.0, %Payload* %p)
+  %last = load i32, i32* %mark
+  %first = call i32 @dx.op.rayQuery_StateScalar.i32(i32 184, i32 %q)
+  %which.t = call float @dx.op.rayQuery_StateScalar.f32(i32 200, i32 %q)
+  %which = fptoui float %which.t to i32
+  %f = mul i32 %last, 3
+  %g = add i32 %f, %first
+  %h = mul i32 %g, 17
+  %j = add i32 %h, %which
+  %o = load %Output, %Output* @output
+  %out = call %dx.types.Handle @dx.op.createHandleForLib.Output(i32 160, %Output %o)
+  call void @dx.op.rawBufferStore.i32(i32 140, %dx.types.Handle %out, i32 0, i32 undef, i32 8, i32 %more, i32 %j, i32 %know, i8 15, i32 4)
+  ret void
+}
+
 ; Calls a callable shader and starts a ray of its own, then reads its hit again.
 define void @ClosestA(%Payload* %p, %Triangle* %attr) {
   %mark = getelementptr %Payload, %Payload* %p, i32 0, i32 0
@@ -249,7 +317,7 @@ define void @CallA(%Payload* %p) {
 }
 
 !dx.shaderModel = !{!0}
-!dx.entryPoints = !{!1, !20, !21, !22, !23, !24, !25, !26, !27, !28, !29, !30, !31, !32, !33}
+!dx.entryPoints = !{!1, !20, !21, !22, !23, !24, !25, !26, !27, !28, !29, !30, !31, !32, !33, !34}
 !dx.resources = !{!6}
 !0 = !{!"lib", i32 6, i32 3}
 !1 = !{null, !"", null, !6, null}
@@ -279,3 +347,4 @@ define void @CallA(%Payload* %p) {
 !31 = !{void (%Payload*)* @CallA, !"CallA", null, null, !10}
 !32 = !{void ()* @Partly, !"Partly", null, null, !7}
 !33 = !{void ()* @Endless, !"Endless", null, null, !7}
+!34 = !{void ()* @Inline, !"Inline", null, null, !7}
