@@ -217,6 +217,7 @@ void wm_kosm_defer_id_destroy(uint32_t id, uint64_t after_commit);
 void wm_kosm_reap(void);
 
 // Object destruction hook (wm_objects.c) and shared resource helpers.
+void wm_rt_enable_tracking(void);
 void wm_rt_free_buffer(struct wm_kosm_obj *k, uint64_t after);
 obj_handle_t wm_kosm_destroy_object(obj_handle_t h);
 uint32_t wm_kosm_bpp(uint32_t fmt);

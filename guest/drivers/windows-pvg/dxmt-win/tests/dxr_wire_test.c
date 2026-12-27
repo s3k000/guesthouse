@@ -9,7 +9,8 @@
 
 #define WM_KOSM_ENC_PRIV_H
 #define WINEMETAL_API
-#define EnterCriticalSection(x) ((void)0)
+static unsigned lock_entries;
+#define EnterCriticalSection(x) ((void)++lock_entries)
 #define LeaveCriticalSection(x) ((void)0)
 #define KOSM_MTL_STAGE_DISPATCH (1u << 27)
 #define KOSM_MTL_STAGE_AS (1u << 29)
@@ -222,7 +223,13 @@ int main(void)
 	page.dp.caps.features2 = KOSM_FEATURE2_RT_V2;
 	assert(!RuxnKosmHasRaytracing());
 	page.dp.caps.features2 |= KOSM_FEATURE2_RT_RENDER;
+	unsigned before = lock_entries;
+	wm_rt_track_copy(1, 0, 1, 8192, 4096);
+	assert(lock_entries == before);
 	assert(RuxnKosmHasRaytracing());
+	before = lock_entries;
+	wm_rt_track_copy(1, 0, 1, 8192, 4096);
+	assert(lock_entries == before + 1);
 	assert(RuxnKosmQueryAs2(&cmd.inputs, &sizes) && sizes.result == 4096 && sizes.build == 1280 && !sizes.update);
 	wm_rt_encode(&e, &cmd);
 	assert(cb.has_as && !cb.failed && creates == 1 && queries == 1 && dispatches == 2);
@@ -368,6 +375,14 @@ int main(void)
 	upload[14] = 120;
 	upload[15] = 12;
 	buffer.u.kosm.cpu_va = upload;
+	// An upload destination may have serialized ranges but no AS.
+	struct wm_kosm_obj target = {.size = sizeof(upload)};
+	struct wm_rt_shape *shape = make_shape(KOSM_AS2_BOTTOM, 0, 0);
+	assert(shape && remember_blob(&target, 0, sizeof(upload), shape));
+	assert(!target.structures && shape->refs == 2);
+	wm_rt_free_buffer(&target, 13);
+	assert(!target.rt_blobs && shape->refs == 1);
+	release_shape(shape);
 	struct pvg_rt_inputs info;
 	assert(wm_rt_decode_blob(1, 0x10000, &info));
 	assert(info.count == 1 && info.geometries->input == 0x10000 + 128 && info.geometries->vertices == 3);

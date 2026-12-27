@@ -4,6 +4,13 @@
 #include "wm_kosm_enc_priv.h"
 #include "wm_kosm_rt.h"
 
+static bool track_blobs;
+
+void wm_rt_enable_tracking(void)
+{
+	__atomic_store_n(&track_blobs, true, __ATOMIC_RELEASE);
+}
+
 const struct kosm_rt_caps *wm_rt_caps(void)
 {
 	const struct kosm_device_page *page = wm_kosm_device_page();
@@ -20,6 +27,8 @@ WINEMETAL_API bool RuxnKosmHasRaytracing(void)
 	EnterCriticalSection(&lock);
 	const struct kosm_device_page *page = wm_open_device() ? wm_kosm_device_page() : NULL;
 	bool ok = page && (page->caps.features2 & KOSM_FEATURE2_RT_RENDER) && wm_rt_caps();
+	if (ok)
+		wm_rt_enable_tracking();
 	LeaveCriticalSection(&lock);
 	return ok;
 }
@@ -388,7 +397,9 @@ invalid:
 // default heap. Patching the pointer array does not change the stored shape.
 void wm_rt_track_copy(obj_handle_t src, uint64_t src_offset, obj_handle_t dst, uint64_t dst_offset, uint64_t bytes)
 {
-	if (bytes < 72)
+	if (bytes < 72 || !__atomic_load_n(&track_blobs, __ATOMIC_ACQUIRE))
+		return;
+	if (src == dst && (src_offset < dst_offset ? dst_offset - src_offset : src_offset - dst_offset) < bytes)
 		return;
 	EnterCriticalSection(&lock);
 	struct object *a = get(src, K_BUFFER), *b = get(dst, K_BUFFER);
