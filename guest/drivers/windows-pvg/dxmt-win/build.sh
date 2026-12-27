@@ -77,7 +77,7 @@ fi
 # Source overlays for the native Windows sharing path in the patched DXMT.
 cp "$src"/pvg_shared_*.hpp "$src/../ruxnwddm/ruxnwddm_umd.h" "$out/src/src/d3d11/"
 
-cp "$src/pvg_dxr.h" "$src/pvg_dxr_pipeline.h" "$src/pvg_dxr_rdat.h" "$out/src/src/d3d12/"
+cp "$src/pvg_buffer_ranges.hpp" "$src/pvg_dxr.h" "$src/pvg_dxr_pipeline.h" "$src/pvg_dxr_rdat.h" "$out/src/src/d3d12/"
 
 # The stand-in's two libraries, from the triangle's shaders (standin/):
 # glslang and our airc, nothing of the host vendor's.
