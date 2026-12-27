@@ -282,7 +282,7 @@ static HRESULT queue_background(D3D12DDI_HRTDEVICE d, void (*run)(void *), void 
 
 BOOL umd12_async_on = TRUE;
 static _Atomic BOOL process_ending;
-BOOL umd12_process_ending(void) { return process_ending; }
+BOOL umd_process_ending(void) { return process_ending; }
 static _Atomic BOOL gpu_is_lost;
 
 BOOL umd12_inner_gpu_lost(UMD12_DEVICE *dev)

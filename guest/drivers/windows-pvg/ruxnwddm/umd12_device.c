@@ -60,7 +60,7 @@ void APIENTRY umd12_destroy_device(D3D12DDI_HDEVICE h)
 {
 	UMD12_DEVICE *dev = dev_of(h);
 
-	if (!dev)
+	if (!dev || umd_process_ending())
 		return;
 	umd_log("umd12 DestroyDevice", 0);
 	umd12_blt_trim(dev, NULL);

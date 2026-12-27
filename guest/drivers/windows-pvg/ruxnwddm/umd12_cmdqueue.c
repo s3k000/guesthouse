@@ -239,7 +239,7 @@ BOOL umd12_queue_drain(UMD12_COMMAND_QUEUE *q)
 // kernel takes back all of it.
 BOOL umd12_queue_end(UMD12_COMMAND_QUEUE *q)
 {
-	if (umd12_process_ending())
+	if (umd_process_ending())
 		return FALSE;
 	umd12_queue_drain(q);
 	umd12_q_write_release_all(q);

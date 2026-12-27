@@ -331,7 +331,6 @@ BOOL umd12_inner_surface_import_next(ULONG64 token, UINT width, UINT height);
 ULONG64 umd12_inner_surface_token(void);
 BOOL umd12_inner_work_lost(UMD12_DEVICE *dev);
 BOOL umd12_inner_gpu_lost(UMD12_DEVICE *dev);
-BOOL umd12_process_ending(void);
 
 // umd12_loss.c: a removed device, and who tells the runtime.
 BOOL umd12_report_loss(UMD12_DEVICE *dev);

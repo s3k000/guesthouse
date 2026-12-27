@@ -21,6 +21,7 @@ extern _Atomic unsigned mac_ring_waits;	// how often a thread slept until the ri
 extern _Atomic unsigned mac_region_asks;	// and asked for so far
 extern _Atomic unsigned mac_regions;	// of the guest's memory, now
 extern _Atomic unsigned log_failed;	// lines with FAILED
+extern _Atomic bool process_ends;	// Windows has begun to end it
 void mac_start(void);
 void mac_check_quiet(void);	// everything written was read, and all of it was done
 #endif
