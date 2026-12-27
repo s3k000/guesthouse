@@ -162,11 +162,11 @@ void wm_kosm_note_commit(uint64_t commit_no)
 	wm_commit_written(&commits, commit_no, ring_head);
 }
 
-// False once the Mac refused the context or a commit never ended. From then on
+// False without a context, and once the Mac refused it or a commit never ended. From then on
 // nothing more reaches the ring, and memory of unfinished work is not reused.
 static bool ring_usable(void)
 {
-	return !__atomic_load_n(&gpu_lost, __ATOMIC_ACQUIRE) &&
+	return hdr && !__atomic_load_n(&gpu_lost, __ATOMIC_ACQUIRE) &&
 	       __atomic_load_n(&hdr->state, __ATOMIC_ACQUIRE) == KOSM_STATE_OK;
 }
 

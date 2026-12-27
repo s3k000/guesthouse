@@ -811,6 +811,7 @@ int main(int argc, char **argv)
 				setenv("RUXN_PLACED_BUFFERS", scenes[i].keep, 1);
 			setenv("RUXN_HEAP_POOL", "1", 1);
 			half = scenes[i].half;
+			check(!wm_kosm_region_alloc_guest(65536, false, false, NULL, NULL, NULL, NULL), "memory before there is a Mac");
 			mac_start();
 			queue = MTLDevice_newCommandQueue(0, 64);
 			event = MTLDevice_newSharedEvent(0);
