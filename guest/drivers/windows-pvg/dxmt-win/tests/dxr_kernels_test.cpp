@@ -270,6 +270,47 @@ threads() {
   CHECK(builds == 1);
 }
 
+// The next object of a program: what was launched is built at once, side by
+// side, and only that.
+static void
+launchedBefore() {
+  Kernels k(build, read, 3);
+  auto kernels = [&](DXRParts &parts, std::vector<uint32_t> ids) {
+    std::vector<Kernels::Use> all;
+    for (auto id : ids)
+      all.push_back(k.kernel(parts, id, "", 0));
+    return all;
+  };
+  auto o = game(k);
+  o.add(k, {{666, PVG_DXR_RAYGEN, Missed}});
+  auto first = kernels(o.parts, {1, 2, 3, 666});
+  builds = 0;
+  CHECK(k.buildLaunched(first) && builds == 0);
+  for (int i : {0, 1})
+    CHECK(k.build(first[i])), k.launched(*first[i]);
+  o.add(k, {{12, PVG_DXR_CLOSEST_HIT, 0}});
+  auto next = kernels(o.parts, {1, 2, 3, 666});
+  slow = true;
+  CHECK(next[0] != first[0] && next[1] == first[1]);
+  CHECK(k.buildLaunched(next) && builds == 3); // 2 is the same as before
+  CHECK(k.ready(next[0]) && k.ready(next[1]) && !k.ready(next[2]));
+  // Many at once share the threads.
+  for (auto &u : first)
+    k.launched(*u);
+  std::vector<Kernels::Use> many;
+  for (uint32_t i = 1; i <= 30; ++i) {
+    o.parts.flags = i;
+    many.push_back(k.kernel(o.parts, 1 + i % 3, "", 0));
+  }
+  most = 0;
+  CHECK(k.buildLaunched(many) && builds == 33 && most > 1 && most <= 4);
+  slow = false;
+  // One that cannot be made is no reason to leave the others half built.
+  o.parts.flags = 99;
+  auto bad = kernels(o.parts, {1, 666, 2});
+  CHECK(!k.buildLaunched(bad) && k.ready(bad[0]) && k.ready(bad[2]));
+}
+
 // An object goes while its kernels wait and are being built, and the device
 // right behind it: nothing is left then, and nothing waits for the rest.
 static void
@@ -322,6 +363,7 @@ main(int argc, char **argv) {
   sharing();
   failures();
   threads();
+  launchedBefore();
   end();
   CHECK(!held && !misplaced);
   printf("Ray tracing kernels: sharing, failures, threads and the end %s\n", failed ? "FAILED" : "passed");

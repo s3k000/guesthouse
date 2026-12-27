@@ -381,6 +381,23 @@ public:
     return shader.first && launched_.count(shader);
   }
 
+  // Those among a new object's kernels whose shader was launched before, on this
+  // thread and ours together. The program waits now, not in a picture. False:
+  // one cannot be made.
+  bool
+  buildLaunched(const std::vector<Use> &all) {
+    std::vector<const Use *> known;
+    for (auto &use : all)
+      if (wasLaunched(use->parts, use->only))
+        known.push_back(&use);
+    for (size_t i = 1; i < known.size(); ++i)
+      ahead(*known[i]);
+    bool ok = true;
+    for (auto *use : known)
+      ok = build(*use) && ok;
+    return ok;
+  }
+
 private:
   using Shader = std::pair<std::shared_ptr<const DXRLibrary>, uint32_t>;
 #ifdef _WIN32
