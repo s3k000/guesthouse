@@ -112,6 +112,34 @@ direct = bytearray((out / 'root.rts').read_bytes())
 struct.pack_into('<I', direct, 44 + 20, 0x400)  # CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED
 (out / 'heap.rts').write_bytes(direct)
 
+# Two callable exports each contain a call. A naive expansion clones
+# both at every site and exhausts the shader budget before depth 31.
+calls = base.replace('  store i32 %value, i32* %ptr', '''  store i32 %value, i32* %ptr
+  call void @dx.op.callShader.Payload(i32 159, i32 1, %Payload* %p)
+  %updated = load i32, i32* %ptr
+  %result = sub i32 %updated, 1
+  store i32 %result, i32* %ptr''')
+calls = calls.replace('define void @Miss', '''define void @Other(%Payload* %p) {
+  %ptr = getelementptr %Payload, %Payload* %p, i32 0, i32 2
+  %before = load i32, i32* %ptr
+  %more = icmp ult i32 %before, 37
+  br i1 %more, label %again, label %done
+again:
+  call void @dx.op.callShader.Payload(i32 159, i32 0, %Payload* %p)
+  br label %done
+done:
+  %next = add i32 %before, 1
+  store i32 %next, i32* %ptr
+  ret void
+}
+
+define void @Miss''').replace('!5, !17}', '!5, !17, !19}')
+calls += '!19 = !{void (%Payload*)* @Other, !"Other", null, null, !10}\n'
+shader('calls', 0x60063, calls)
+code = (out / 'calls.dxil').read_bytes()
+heads = words(0x52585650, 1, 2, 0, 1, 5, 2, 0) + exports + words(0, key('Other'), key('Other'))
+(out / 'calls.rt').write_bytes(heads + binding + words(len(code)) + code)
+
 # Two names share Callable's layout, while a third name uses the next
 # DWORD in the same shader record. Preserve independent exported IDs.
 aliases = b''.join(words(0, key('Callable'), key(n)) for n in ('Same', 'Shifted'))

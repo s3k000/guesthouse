@@ -198,7 +198,7 @@ static void typed(id<MTLCommandQueue> queue, id<MTLLibrary> lib, id<MTLBuffer> d
 int main(int argc, char **argv)
 {
 	@autoreleasepool {
-		assert(argc == 3 || argc == 5 || argc == 6 || argc == 8 || argc == 9 || argc == 10 || argc == 13 || argc == 14 || argc == 16 || argc == 17);
+		assert(argc == 3 || argc == 5 || argc == 6 || argc == 8 || argc == 9 || argc == 10 || argc == 13 || argc == 14 || argc == 16 || argc == 17 || argc == 18);
 		id<MTLDevice> device = MTLCreateSystemDefaultDevice();
 		assert(device.supportsRaytracing);
 		id<MTLCommandQueue> queue = [device newCommandQueue];
@@ -236,7 +236,7 @@ int main(int argc, char **argv)
 				desc[6] = 38 * 32;
 				desc[7] = 32;
 				desc[8] = va + 2560;
-				desc[9] = 64;
+				desc[9] = i == 17 ? 128 : 64;
 				desc[10] = 64;
 				desc[11] = (64ull << 32) | 64;
 				desc[12] = 1;
@@ -245,6 +245,8 @@ int main(int argc, char **argv)
 				words[(1280 + 37*32)/8] = KEY("Closest");
 				words[2560/8] = i == 14 ? KEY("Same") : i == 15 ? KEY("Shifted") : KEY("Callable");
 				words[2592/8] = i == 15 ? (37ull << 32) : 37;
+				if (i == 17)
+					words[2624/8] = KEY("Other");
 				if (i >= 13) {
 					blas = triangles(queue, 0, nil);
 					tlas = instance(queue, blas, false);
