@@ -107,6 +107,7 @@ int main(int argc, char **argv)
 							least += 3ull * (bc ? (x + 3) / 4 : x) * (bc ? (y + 3) / 4 : y) * b * samples;
 							s.levels = l + 1;
 							assert(wm_tex_bytes(&s) >= least);
+							assert(wm_tex_bytes(&s) >= 3ull * (l + 1) * WM_TEX_PAGE);
 							if (samples > 1)
 								break;
 						}

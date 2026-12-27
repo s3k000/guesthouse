@@ -97,7 +97,15 @@ static inline uint64_t wm_tex_bytes(const struct wm_tex_shape *s)
 
 			slice += wm_tex_up((uint64_t)((w + 15) / 16) * ((h + 15) / 16) * 8, WM_TEX_LINE);
 		}
-	return slice * s->slices;
+	// Never less than what was reported before the tiles were counted, a page
+	// for each level at least: the layout is not measured on every GPU.
+	uint64_t plain = 0;
+
+	for (uint32_t l = 0; l < (s->levels ? s->levels : 1); l++)
+		plain += wm_tex_up((uint64_t)((wm_tex_mip(s->width, l) + s->block_edge - 1) / s->block_edge) *
+				   ((wm_tex_mip(s->height, l) + s->block_edge - 1) / s->block_edge) *
+				   s->block_bytes * s->samples, WM_TEX_PAGE);
+	return (slice > plain ? slice : plain) * s->slices;
 }
 
 #endif
