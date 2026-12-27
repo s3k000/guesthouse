@@ -48,8 +48,16 @@ bool wm_rt_alloc_scratch(struct wm_kosm_cb *cb, uint64_t length, uint64_t *gpu)
 	return true;
 }
 
-void wm_rt_retire_scratch(struct wm_kosm_cb *cb, uint64_t after)
+void wm_rt_retire(struct wm_kosm_cb *cb, uint64_t after)
 {
+	// A commit on another queue can take last_commit + 1 while this
+	// buffer is still being encoded. Retire only on our own submission.
+	while (cb->rt_replaced) {
+		struct wm_rt_storage *s = cb->rt_replaced;
+		cb->rt_replaced = s->next;
+		wm_kosm_defer_id_destroy(s->id, after);
+		free(s);
+	}
 	while (cb->rt_scratch) {
 		struct wm_rt_scratch *s = cb->rt_scratch;
 		cb->rt_scratch = s->next;
@@ -391,16 +399,14 @@ static struct wm_rt_storage **bucket(uint64_t va)
 	return &buckets[((va >> 8) ^ (va >> 16) ^ (va >> 28)) & (RT_BUCKETS - 1)];
 }
 
-static void unlink_storage(struct wm_rt_storage *s, uint64_t after)
+static void unlink_storage(struct wm_rt_storage *s)
 {
 	struct wm_rt_storage **link = bucket(s->va);
 	while (*link && *link != s)
 		link = &(*link)->bucket_next;
 	if (*link)
 		*link = s->bucket_next;
-	wm_kosm_defer_id_destroy(s->id, after);
 	release_shape(s->shape);
-	free(s);
 }
 
 void wm_rt_free_buffer(struct wm_kosm_obj *k, uint64_t after)
@@ -409,7 +415,9 @@ void wm_rt_free_buffer(struct wm_kosm_obj *k, uint64_t after)
 	while (k->structures) {
 		struct wm_rt_storage *s = k->structures;
 		k->structures = s->next;
-		unlink_storage(s, after);
+		unlink_storage(s);
+		wm_kosm_defer_id_destroy(s->id, after);
+		free(s);
 	}
 }
 
@@ -421,7 +429,7 @@ struct wm_rt_storage *wm_rt_lookup(obj_handle_t buffer, uint64_t va)
 	return NULL;
 }
 
-static bool create_storage(struct wm_rt_storage *s)
+static bool create_storage(struct wm_rt_storage *s, bool retry)
 {
 	struct kosm_create_as2 r = {
 		.hdr = KOSM_HDR(KOSM_OP_CREATE_AS2, KOSM_WORDS(r), 0),
@@ -434,37 +442,41 @@ static bool create_storage(struct wm_rt_storage *s)
 		wm_kosm_free_id(r.token_slot);
 		return false;
 	}
-	bool ok = value(r.id, r.serial, &s->resource_id);
-	ok &= value(r.token_slot, r.serial, &s->token);
+	uint32_t status = 0, token_status = 0;
+	bool ok = wm_kosm_wait_value(r.id, r.serial, &s->resource_id, &status);
+	ok &= wm_kosm_wait_value(r.token_slot, r.serial, &s->token, &token_status);
 	wm_kosm_free_id(r.token_slot);
-	if (!ok || !s->resource_id || !s->token) {
+	if (!ok || status || token_status || !s->resource_id || !s->token) {
 		// Even a budget failure reserves an empty id on the helper.
-		wm_kosm_defer_id_destroy(r.id, wm_kosm_last_commit());
+		uint64_t last = wm_kosm_last_commit();
+		wm_kosm_defer_id_destroy(r.id, last);
+		if (ok && retry && (status == KOSM_ERR_LIMIT || status == KOSM_ERR_NO_MEMORY) &&
+		    wm_kosm_wait_queue(last, 10000000000ULL)) {
+			wm_kosm_reap();
+			return create_storage(s, false);
+		}
 		return false;
 	}
 	s->id = r.id;
 	return true;
 }
 
-struct wm_rt_storage *wm_rt_allocate(obj_handle_t buffer, uint64_t va, uint64_t size,
-				    uint32_t type, bool compact)
+struct wm_rt_storage *wm_rt_allocate(struct wm_kosm_cb *cb, obj_handle_t buffer, uint64_t va,
+				    uint64_t size, uint64_t span, uint32_t type, const struct wm_rt_storage *src)
 {
 	struct object *o = get(buffer, K_BUFFER);
-	if (!o || o->u.kosm.subkind != WK_BUFFER || !wm_rt_range(va, size, 256))
+	if (!o || o->u.kosm.subkind != WK_BUFFER || !span || span > size || !wm_rt_range(va, span, 256))
 		return NULL;
 	struct wm_kosm_obj *k = &o->u.kosm;
 	uint64_t offset = va - k->gpu_address;
-	if (offset >= k->size)
-		return NULL;
-	// A COMPACT destination may be smaller. The host checks it against its
-	// own completed size query, without a guest wait or CPU read of the GPU.
-	if (compact && k->size - offset < size)
-		size = k->size - offset;
-	if (!size || size > k->size - offset || size > wm_rt_caps()->max_as_bytes)
+	if (offset >= k->size || span > k->size - offset || size > wm_rt_caps()->max_as_bytes)
 		return NULL;
 	struct wm_rt_storage *previous = wm_rt_lookup(buffer, va);
-	if (previous && previous->type == type && previous->size == size)
+	if (previous && previous->type == type && previous->size == size && previous->span == span)
 		return previous;
+	// Never invalidate a source we still need to encode this operation.
+	if (src && src->buffer == buffer && va < src->va + src->span && src->va < va + span)
+		return NULL;
 
 	struct wm_rt_storage *s = calloc(1, sizeof(*s));
 	if (!s)
@@ -472,20 +484,28 @@ struct wm_rt_storage *wm_rt_allocate(obj_handle_t buffer, uint64_t va, uint64_t 
 	s->va = va;
 	s->buffer = buffer;
 	s->size = size;
+	s->span = span;
 	s->type = type;
-	if (!create_storage(s)) {
+	if (!create_storage(s, true)) {
 		free(s);
 		return NULL;
 	}
-	if (previous) {
-		struct wm_rt_storage **link = &k->structures;
-		while (*link != previous)
-			link = &(*link)->next;
-		*link = previous->next;
-		unlink_storage(previous, wm_kosm_destroy_commit_no());
+
+	// Descending, disjoint application ranges. Appending to a pool and
+	// sliding a window upwards both find the insertion point at its head.
+	// In-place updates above use the address hash and skip the walk.
+	struct wm_rt_storage **link = &k->structures;
+	while (*link && (*link)->va >= va + span)
+		link = &(*link)->next;
+	while (*link && (*link)->va + (*link)->span > va) {
+		struct wm_rt_storage *old = *link;
+		*link = old->next;
+		unlink_storage(old);
+		old->next = cb->rt_replaced;
+		cb->rt_replaced = old;
 	}
-	s->next = k->structures;
-	k->structures = s;
+	s->next = *link;
+	*link = s;
 	s->bucket_next = *bucket(va);
 	*bucket(va) = s;
 	return s;

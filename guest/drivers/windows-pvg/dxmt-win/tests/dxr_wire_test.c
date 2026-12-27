@@ -25,29 +25,36 @@ struct wm_kosm_obj {
 	struct wm_rt_storage *structures;
 };
 struct object { struct { struct wm_kosm_obj kosm; } u; };
-struct wm_kosm_cb { unsigned as_geometries, pending_for_compute, pending_for_render, has_as, failed; struct wm_rt_scratch *rt_scratch; };
+struct wm_kosm_cb { unsigned as_geometries, pending_for_compute, pending_for_render, has_as, failed; struct wm_rt_scratch *rt_scratch; struct wm_rt_storage *rt_replaced; };
 struct wm_kosm_enc { struct wm_kosm_cb *cb; unsigned sub_ops, has_pipeline; bool as_barrier; };
 struct wm_kosm_slab { int unused; };
 
 #include "../wm_kosm_rt.h"
 
-enum { K_BUFFER = 1, WK_BUFFER, MAX_IDS = 512 };
+enum { K_BUFFER = 1, WK_BUFFER, MAX_IDS = 42000 };
 static struct object buffer;
 static struct wm_kosm_slab slab;
 static union { struct kosm_device_page dp; unsigned char data[4096]; } page;
 static struct kosm_as_geometry geometry[8];
 static uint64_t values[MAX_IDS];
 static uint32_t ids, queries, creates, destroys, dispatches, barriers, queue_as, encoder_as;
-static uint32_t records[4096], words;
+static uint32_t records[4096], words, refused, waits, reaps;
+static uint64_t retired_after;
 
 static bool wm_open_device(void) { return true; }
 static const struct kosm_device_page *wm_kosm_device_page(void) { return &page.dp; }
 static uint32_t wm_kosm_next_serial(void) { return 7; }
 static uint32_t wm_kosm_alloc_id(bool low) { (void)low; assert(ids + 1 < MAX_IDS); return ++ids; }
 static void wm_kosm_free_id(uint32_t id) { (void)id; }
-static void wm_kosm_defer_id_destroy(uint32_t id, uint64_t after) { assert(id && after); destroys++; }
+static void wm_kosm_defer_id_destroy(uint32_t id, uint64_t after) { assert(id && after); retired_after = after; destroys++; }
 static uint64_t wm_kosm_last_commit(void) { return 9; }
-static uint64_t wm_kosm_destroy_commit_no(void) { return 10; }
+static bool wm_kosm_wait_queue(uint64_t last, uint64_t timeout)
+{
+	assert(last == 9 && timeout);
+	waits++;
+	return true;
+}
+static void wm_kosm_reap(void) { reaps++; }
 static uint32_t wm_kosm_cs_table(void) { return 1; }
 static struct object *get(uint64_t id, int kind) { return id == 1 && kind == K_BUFFER ? &buffer : NULL; }
 static void wm_kosm_fail_cb(struct wm_kosm_cb *cb, const char *why) { (void)why; cb->failed++; }
@@ -90,7 +97,9 @@ static bool wm_kosm_ring_write(const void *rec, uint32_t bytes)
 static bool wm_kosm_wait_value(uint32_t slot, uint32_t serial, uint64_t *result, uint32_t *status)
 {
 	assert(serial == 7 && slot < MAX_IDS);
-	*status = 0;
+	*status = refused ? KOSM_ERR_LIMIT : 0;
+	if (refused)
+		refused--;
 	*result = values[slot];
 	return true;
 }
@@ -112,6 +121,7 @@ static void *wm_kosm_alloc_geometry(struct wm_kosm_cb *cb, uint32_t bytes, struc
 {
 	assert(cb && bytes <= sizeof(geometry));
 	ref->region = 12;
+	ref->offset = 0;
 	return geometry;
 }
 
@@ -261,7 +271,13 @@ int main(void)
 		struct wm_rt_storage *current = wm_rt_lookup(1, cmd.dst);
 		assert(!cb.failed && c->src == source->id && c->dst == current->id && current->id != old);
 		assert(current->type == source->type && current->size == source->size);
-		assert(creates == i + 5 && destroys == i + 1);
+		// A second queue may submit and retire first. The replaced
+		// structure belongs to this submission until its commit.
+		struct wm_kosm_cb unrelated = {0};
+		wm_rt_retire(&unrelated, 10);
+		assert(cb.rt_replaced && creates == i + 5 && destroys == i);
+		wm_rt_retire(&cb, 11);
+		assert(!cb.rt_replaced && retired_after == 11 && destroys == i + 1);
 		old = current->id;
 	}
 	// Replaying the same copy can reuse the storage without another round trip.
@@ -275,6 +291,7 @@ int main(void)
 		wm_rt_encode(&e, &replay);
 		c = (void *)(records + words - KOSM_WORDS(*c));
 		struct wm_rt_storage *a = wm_rt_lookup(1, replay.src), *z = wm_rt_lookup(1, replay.dst);
+		wm_rt_retire(&cb, 12);
 		assert(!cb.failed && creates - destroys == 5 && c->src == a->id && c->dst == z->id);
 		assert(z->count == (i % 2 ? 1u : 4u) && z->retained == (i % 2 ? 160u : 336u));
 	}
@@ -350,15 +367,36 @@ int main(void)
 	upload[8] = UINT64_MAX;
 	assert(!wm_rt_decode_blob(1, 0x10000, &info));
 	buffer.u.kosm.cpu_va = NULL;
-	wm_rt_free_buffer(&buffer.u.kosm, 10);
+	wm_rt_retire(&cb, 13);
+	wm_rt_free_buffer(&buffer.u.kosm, 13);
+	assert(destroys == creates && !wm_rt_lookup(1, cmd.src));
+
+	// Stream a 4 KiB structure up a 16 MiB pool in 256-byte steps.
+	// Every later build invalidates the preceding structure. The first
+	// creation is refused once (both reply slots) to test budget recovery.
+	buffer.u.kosm.size = 16u << 20;
+	refused = 2;
+	for (unsigned i = 0; i < 20000; i++) {
+		struct wm_kosm_cb frame = {0};
+		struct wm_kosm_enc pass = {.cb = &frame};
+		words = 0;
+		cmd = (struct pvg_rt_command){.dst = 0x10000 + 256ull * i, .dst_buffer = 1, .scratch = 0x2000000,
+			.inputs = {.flags = 3, .count = 1, .geometries = &desc}};
+		wm_rt_encode(&pass, &cmd);
+		wm_rt_retire(&frame, 14);
+		assert(!frame.failed && wm_rt_lookup(1, cmd.dst) && !wm_rt_lookup(1, cmd.dst - 256));
+		assert(creates - destroys == 1 && !buffer.u.kosm.structures->next);
+	}
+	assert(waits == 1 && reaps == 1);
+	wm_rt_free_buffer(&buffer.u.kosm, 14);
 	assert(destroys == creates && !wm_rt_lookup(1, cmd.src));
 	uint64_t scratch_gpu;
 	assert(!wm_rt_alloc_scratch(&cb, UINT64_MAX, &scratch_gpu) && !cb.rt_scratch);
 	assert(wm_rt_alloc_scratch(&cb, 32u << 20, &scratch_gpu) && scratch_gpu == 0x40000);
 	assert(wm_rt_alloc_scratch(&cb, 17u << 20, &scratch_gpu) && destroys == creates);
-	wm_rt_retire_scratch(&cb, 17);
+	wm_rt_retire(&cb, 17);
 	assert(!cb.rt_scratch && destroys == creates + 2);
-	wm_rt_retire_scratch(&cb, 17);
+	wm_rt_retire(&cb, 17);
 	assert(destroys == creates + 2);
 	puts("RT v2 query/cache, build/refit, TLAS, postbuild, compact, clone and retirement passed");
 	return 0;

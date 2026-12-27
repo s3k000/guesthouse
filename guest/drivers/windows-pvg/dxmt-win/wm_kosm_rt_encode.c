@@ -154,7 +154,8 @@ static bool build(struct wm_kosm_enc *e, const struct pvg_rt_command *cmd, struc
 	uint64_t size = update ? src->size : sizes[0] > plan.header ? sizes[0] : plan.header;
 	if (size < plan.header)
 		return false;
-	struct wm_rt_storage *dst = wm_rt_allocate(cmd->dst_buffer, cmd->dst, size, plan.type, false);
+	struct wm_rt_storage *dst = wm_rt_allocate(e->cb, cmd->dst_buffer, cmd->dst, size,
+						     update ? src->span : size, plan.type, src);
 	if (!dst)
 		return false;
 	dst->flags = plan.flags;
@@ -200,7 +201,21 @@ static bool copy_structure(struct wm_kosm_enc *e, const struct pvg_rt_command *c
 	bool compact = cmd->operation == PVG_RT_COMPACT;
 	if (!src || cmd->src == cmd->dst || (compact && !(src->flags & KOSM_AS2_ALLOW_COMPACTION)))
 		return false;
-	struct wm_rt_storage *dst = wm_rt_allocate(cmd->dst_buffer, cmd->dst, src->size, src->type, compact);
+	uint64_t size = src->size;
+	if (compact) {
+		struct object *o = get(cmd->dst_buffer, K_BUFFER);
+		if (!o)
+			return false;
+		uint64_t offset = cmd->dst - o->u.kosm.gpu_address;
+		if (offset >= o->u.kosm.size)
+			return false;
+		if (o->u.kosm.size - offset < size)
+			size = o->u.kosm.size - offset;
+	}
+	if (size < src->retained)
+		return false;
+	struct wm_rt_storage *dst = wm_rt_allocate(e->cb, cmd->dst_buffer, cmd->dst, size,
+						     compact ? src->retained : src->span, src->type, src);
 	if (!dst || dst->size < src->retained)
 		return false;
 	dst->retained = src->retained;

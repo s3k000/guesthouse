@@ -424,7 +424,7 @@ static void retire_cb_allocations(struct wm_kosm_cb *cb, uint64_t after_commit)
 	for (unsigned i = 0; i < cb->inline_count; i++)
 		wm_kosm_inline_retire(cb->inlines[i].slab, cb->inlines[i].offset,
 				      cb->inlines[i].alloc_size, after_commit);
-	wm_rt_retire_scratch(cb, after_commit);
+	wm_rt_retire(cb, after_commit);
 	cb->retired = true;
 }
 
