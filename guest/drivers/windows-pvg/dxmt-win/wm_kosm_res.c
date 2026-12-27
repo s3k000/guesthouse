@@ -7,6 +7,7 @@
 #include "wm_kosm.h"
 #include "kosm_records.h"
 #include "wm_kosm_placed_tex.h"
+#include "wm_kosm_tex_size.h"
 
 #define PRIV_SLAB_BYTES		(16u << 20)
 #define MOST_PRIV_SLABS		128u
