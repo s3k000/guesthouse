@@ -246,6 +246,11 @@ void *wm_kosm_alloc_geometry(struct wm_kosm_cb *cb, uint32_t length, struct kosm
 	return va;
 }
 
+bool wm_rt_alloc_scratch(struct wm_kosm_cb *cb, uint64_t length, uint64_t *gpu)
+{
+	return length && length <= UINT32_MAX && alloc_cb_slab(cb, (uint32_t)length, NULL, NULL, gpu, NULL);
+}
+
 bool wm_kosm_alloc_temp_ref(struct wm_kosm_cb *cb, uint32_t length, struct kosm_ref *ref_out)
 {
 	uint32_t reg = 0, off = 0;

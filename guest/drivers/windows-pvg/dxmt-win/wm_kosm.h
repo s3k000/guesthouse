@@ -100,6 +100,7 @@ struct wm_kosm_obj {
 	uint64_t event_value;
 
 	// Acceleration structures (KOSM_FEATURE_RAY_QUERY)
+	struct wm_rt_blob *rt_blobs;
 	struct wm_rt_storage *structures; // RT v2 storage owned by this buffer
 	uint64_t as_token;
 	uint8_t as_kind;

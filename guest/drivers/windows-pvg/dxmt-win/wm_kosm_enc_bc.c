@@ -125,6 +125,7 @@ static const struct wmtcmd_base *handle_blit_cmd(struct wm_kosm_enc *e, const st
 			    next->src_offset - c->src_offset == c->copy_length)
 				cmd = copy_run(cmd, cp);
 		}
+		wm_rt_track_copy(c->src, c->src_offset, c->dst, c->dst_offset, cp->size);
 		e->sub_ops++;
 		break;
 	}

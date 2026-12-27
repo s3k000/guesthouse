@@ -67,10 +67,36 @@ int main()
 	assert(!memcmp(saved + 15, src, 48));
 	for (uint i = 0; i < 3; ++i)
 		assert(!memcmp((uint *)(saved + 21) + i * 3, vertices[ix[i]], 12));
+	static_assert(sizeof(RTExport) == 88);
+	ulong decoded[36] = {}, blob[36] = {};
+	RTExport out{(ulong)decoded, (ulong)(saved + 8), {1, 2, 3, 4}, 152, 0, 18, 1, 1, 3, 0};
+	for (uint i = 0; i != 20; ++i)
+		rt_export(out, i);
+	assert(decoded[0] == (1ul << 32 | 1) && decoded[2] == (ulong)(decoded + 8));
+	assert(decoded[6] == (ulong)(decoded + 14) && !memcmp(decoded + 14, saved + 21, 36));
+	out = {(ulong)blob, (ulong)(header + 18), {1, 2, 3, 4}, 216, 832, 16, 2, 2, 3, 1};
+	for (uint i = 0; i != 16; ++i)
+		rt_export(out, i);
+	assert(blob[4] == 216 && blob[5] == 832 && blob[6] == 2 && !blob[7] && blob[8] == (ulong)&child);
+	assert(blob[9] == (3ul << 32 | 2) && blob[10] == 2 && !memcmp(blob + 11, header + 18, 128));
+	ulong replacement = 875;
+	blob[8] = (ulong)&replacement;
+	p.pointers = 0;
+	p.copy = 2;
+	p.src = (ulong)(blob + 11);
+	rt_prepare(p, 0);
+	rt_prepare(p, 1);
+	assert(((ulong *)dst)[17] == replacement && ((ulong *)clone)[24] == (ulong)&replacement);
+	assert(clone[17] == 0x876543);
 	geometry = {(ulong)saved, 64, 120, (ulong)src, 0, 0, 2, 64, 24, 24, 0, 0, 0, 2};
 	rt_capture(geometry, 0);
 	rt_capture(geometry, 1);
 	assert(saved[8] == 1 && saved[9] == 2 && saved[10] == 120 && saved[11] == 24);
 	assert(!memcmp(saved + 15, src, 24) && !memcmp(saved + 18, src + 16, 24));
+	out = {(ulong)decoded, (ulong)(saved + 8), {1, 2, 3, 4}, 112, 0, 13, 1, 1, 0, 0};
+	for (uint i = 0; i != 13; ++i)
+		rt_export(out, i);
+	assert(decoded[3] == (ulong)(decoded + 8) && !memcmp(decoded + 8, src, 24));
+	puts("DXR serialized TLAS relocation, decoded triangles and boxes passed");
 	puts("DXR GPU header, instance transposition, pointer arrays, clone and vertex repack passed");
 }

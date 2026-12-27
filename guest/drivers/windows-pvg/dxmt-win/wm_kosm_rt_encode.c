@@ -4,12 +4,12 @@
 #include "wm_kosm_enc_priv.h"
 #include "wm_kosm_rt.h"
 
-enum rt_kernel { RT_PREPARE, RT_REPACK, RT_SIZE, RT_CAPTURE, RT_COPY, RT_COUNT };
+enum rt_kernel { RT_PREPARE, RT_REPACK, RT_SIZE, RT_CAPTURE, RT_COPY, RT_EXPORT, RT_COUNT };
 
 static uint32_t pipeline(enum rt_kernel kernel)
 {
 	static const char *names[] = {"ruxn_rt_prepare", "ruxn_rt_repack", "ruxn_rt_size",
-				      "ruxn_rt_capture", "ruxn_rt_copy"};
+				      "ruxn_rt_capture", "ruxn_rt_copy", "ruxn_rt_export"};
 	static uint32_t cache[RT_COUNT];
 	if (cache[kernel])
 		return cache[kernel];
@@ -61,7 +61,8 @@ static bool prepare(struct wm_kosm_enc *e, const struct wm_rt_storage *s,
 		uint64_t dst, src, instances, token, resource_id, size;
 		uint32_t type, count, pointers, copy;
 	} p = {s->va, copy ? cmd->src : cmd->inputs.instances, cmd->scratch,
-	       s->token, s->resource_id, s->size, s->type, count, cmd->inputs.pointers, copy};
+	       s->token, s->resource_id, s->size, s->type, count, cmd->inputs.pointers,
+	       cmd->operation == PVG_RT_DESERIALIZE ? 2u : (uint32_t)copy};
 	_Static_assert(sizeof(p) == 64, "RTParams");
 	return dispatch(e, RT_PREPARE, &p, sizeof(p), count ? count : 1);
 }
@@ -139,6 +140,8 @@ static bool build(struct wm_kosm_enc *e, const struct pvg_rt_command *cmd)
 	dst->flags = plan.flags;
 	dst->count = plan.count;
 	dst->retained = plan.header;
+	if (!wm_rt_capture_shape(dst, in))
+		return false;
 	// An in-place BLAS refit preserves the header's token, resource ID,
 	// size and type. Unlike a TLAS, it has no instance data to translate.
 	bool write_header = in->top || dst != src;
@@ -181,6 +184,7 @@ static bool copy_structure(struct wm_kosm_enc *e, const struct pvg_rt_command *c
 	if (!dst || dst->size < src->retained)
 		return false;
 	dst->retained = src->retained;
+	wm_rt_share_shape(dst, src);
 	if (src->type == KOSM_AS2_BOTTOM && !copy_bytes(e, cmd->dst + 64, cmd->src + 64, src->retained - 64))
 		return false;
 	dst->flags = src->flags;
@@ -197,12 +201,68 @@ static bool copy_structure(struct wm_kosm_enc *e, const struct pvg_rt_command *c
 	return true;
 }
 
+static bool export_structure(struct wm_kosm_enc *e, const struct pvg_rt_command *cmd)
+{
+	struct wm_rt_storage *s = wm_rt_lookup(cmd->src_buffer, cmd->src);
+	struct object *o = get(cmd->dst_buffer, K_BUFFER);
+	bool serial = cmd->operation == PVG_RT_SERIALIZE;
+	if (!s || !s->shape || !o || cmd->src == cmd->dst)
+		return false;
+	uint64_t bytes = wm_rt_export_bytes(s, serial);
+	struct wm_kosm_obj *k = &o->u.kosm;
+	uint64_t off = cmd->dst - k->gpu_address;
+	if (!wm_rt_range(cmd->dst, bytes, 256) || off > k->size || bytes > k->size - off)
+		return false;
+	uint64_t result = 0;
+	if (serial) {
+		// Deserialization rebuilds the deindexed geometry. Its prebuild
+		// requirement can differ from that of the original compacted AS.
+		struct pvg_rt_inputs in = {.top = s->type == KOSM_AS2_TOP, .flags = s->flags,
+			.count = s->count, .geometries = s->shape->geometries};
+		struct wm_rt_plan plan;
+		uint64_t sizes[3];
+		if (!wm_rt_query(&in, &plan, sizes))
+			return false;
+		result = sizes[0] > plan.header ? sizes[0] : plan.header;
+	}
+	uint64_t offset = wm_rt_payload_offset(s);
+	struct {
+		uint64_t dst, src, id[4], bytes, result, words;
+		uint32_t count, type, flags, serial;
+	} p = {cmd->dst, s->va + offset, PVG_RT_SERIAL_ID, bytes, result, (s->retained - offset) / 8,
+	       s->count, s->type, s->flags, serial};
+	_Static_assert(sizeof(p) == 88, "RTExport");
+	if (p.words > UINT32_MAX || !dispatch(e, RT_EXPORT, &p, sizeof(p), p.words ? (uint32_t)p.words : 1))
+		return false;
+	return !serial || wm_rt_store_blob(cmd->dst_buffer, cmd->dst, s);
+}
+
+static bool import_structure(struct wm_kosm_enc *e, const struct pvg_rt_command *cmd)
+{
+	struct pvg_rt_command b = *cmd;
+	struct wm_rt_plan plan;
+	struct pvg_rt_sizes sizes;
+	uint64_t host[3];
+	if (b.src == b.dst || !wm_rt_range(b.src, 72, 256) ||
+	    !wm_rt_decode_blob(b.src_buffer, b.src, &b.inputs))
+		return false;
+	bool ok = wm_rt_query(&b.inputs, &plan, host) && wm_rt_sizes(&plan, host, &sizes) &&
+		  (!sizes.build || wm_rt_alloc_scratch(e->cb, sizes.build, &b.scratch)) && build(e, &b);
+	free((void *)b.inputs.geometries);
+	return ok;
+}
+
 static bool postbuild(struct wm_kosm_enc *e, const struct pvg_rt_command *cmd)
 {
 	struct wm_rt_storage *src = wm_rt_lookup(cmd->src_buffer, cmd->src);
 	bool current = cmd->operation == PVG_RT_CURRENT_SIZE;
-	if (!src || !wm_rt_range(cmd->dst, 8, 8))
+	bool serial = cmd->operation == PVG_RT_SERIAL_SIZE;
+	if (!src || !wm_rt_range(cmd->dst, serial ? 16 : 8, 8))
 		return false;
+	if (serial || cmd->operation == PVG_RT_TOOLS_SIZE) {
+		uint64_t params[] = {cmd->dst, wm_rt_export_bytes(src, serial), serial ? 2u : 1u, instances(src)};
+		return dispatch(e, RT_SIZE, params, sizeof(params), 1);
+	}
 	if (!current) {
 		if (!(src->flags & KOSM_AS2_ALLOW_COMPACTION))
 			return false;
@@ -239,6 +299,15 @@ void wm_rt_encode(struct wm_kosm_enc *e, const struct pvg_rt_command *cmd)
 	case PVG_RT_COMPACT:
 		ok = copy_structure(e, cmd);
 		break;
+	case PVG_RT_SERIALIZE:
+	case PVG_RT_TOOLS:
+		ok = export_structure(e, cmd);
+		break;
+	case PVG_RT_DESERIALIZE:
+		ok = import_structure(e, cmd);
+		break;
+	case PVG_RT_SERIAL_SIZE:
+	case PVG_RT_TOOLS_SIZE:
 	case PVG_RT_COMPACTED_SIZE:
 	case PVG_RT_CURRENT_SIZE:
 		ok = postbuild(e, cmd);

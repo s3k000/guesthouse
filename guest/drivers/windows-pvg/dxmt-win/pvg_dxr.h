@@ -11,7 +11,16 @@ enum pvg_rt_operation {
 	PVG_RT_COMPACT,
 	PVG_RT_COMPACTED_SIZE,
 	PVG_RT_CURRENT_SIZE,
+	PVG_RT_TOOLS_SIZE,
+	PVG_RT_SERIAL_SIZE,
+	PVG_RT_TOOLS,
+	PVG_RT_SERIALIZE,
+	PVG_RT_DESERIALIZE,
 };
+
+// Format GUID and revision. The payload contains the inputs needed to
+// rebuild the AS, with no Metal IDs, process addresses or driver objects.
+#define PVG_RT_SERIAL_ID {0x4a13370d8e6e2b78ull, 0x5bad8bb094561d90ull, 0x3153415452584450ull, 1ull}
 
 #define PVG_RT_PERFORM_UPDATE 32u
 #define PVG_RT_MAX_GEOMETRIES 65536u

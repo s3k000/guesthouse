@@ -124,6 +124,220 @@ WINEMETAL_API bool RuxnKosmQueryAs2(const struct pvg_rt_inputs *in, struct pvg_r
 	return ok;
 }
 
+
+// Private buffers cannot be CPU-mapped. Keep only the geometry layout for
+// serialized ranges in flight. Contents, including the BLAS VA table, are
+// always taken from the serialized buffer at execution. Uploads can supply
+// the same layout from their self-contained DXR header and descriptor list.
+struct wm_rt_blob {
+	struct wm_rt_blob *next;
+	uint64_t offset, bytes;
+	struct wm_rt_shape *shape;
+};
+
+static void release_shape(struct wm_rt_shape *shape)
+{
+	if (shape && !--shape->refs)
+		free(shape);
+}
+
+void wm_rt_share_shape(struct wm_rt_storage *dst, const struct wm_rt_storage *src)
+{
+	src->shape->refs++;
+	release_shape(dst->shape);
+	dst->shape = src->shape;
+}
+
+static struct wm_rt_shape *make_shape(uint32_t type, uint32_t flags, uint32_t count)
+{
+	size_t n = type == KOSM_AS2_BOTTOM ? count : 0;
+	struct wm_rt_shape *s = malloc(sizeof(*s) + n * sizeof(s->geometries[0]));
+	if (s)
+		*s = (struct wm_rt_shape){.refs = 1, .type = type, .flags = flags, .count = count};
+	return s;
+}
+
+bool wm_rt_capture_shape(struct wm_rt_storage *s, const struct pvg_rt_inputs *in)
+{
+	struct wm_rt_shape *shape = s->shape;
+	if (!shape || shape->refs != 1 || shape->type != s->type || shape->count != s->count) {
+		shape = make_shape(s->type, s->flags, s->count);
+		if (!shape)
+			return false;
+		release_shape(s->shape);
+		s->shape = shape;
+	}
+	shape->flags = s->flags;
+	if (in->top)
+		return true;
+	uint64_t off = (uint64_t)WM_RT_DESC_BYTES * s->count;
+	for (uint32_t i = 0; i < s->count; ++i) {
+		const struct pvg_rt_geometry *g = &in->geometries[i];
+		uint32_t count = g->index_format ? g->index_count : g->vertices;
+		bool transform = g->transform && count;
+		shape->geometries[i] = (struct pvg_rt_geometry){
+			.input = off + (transform ? 48 : 0), .transform = transform ? off : 0,
+			.vertices = count, .stride = wm_rt_capture_stride(g), .format = g->format,
+			.flags = g->flags, .boxes = g->boxes,
+		};
+		off += wm_rt_capture_bytes(g, g->boxes ? count : count / 3);
+	}
+	return true;
+}
+
+static void forget_blobs(struct wm_kosm_obj *k, uint64_t offset, uint64_t bytes)
+{
+	struct wm_rt_blob **link = &k->rt_blobs;
+	while (*link) {
+		struct wm_rt_blob *b = *link;
+		if (b->offset < offset + bytes && offset < b->offset + b->bytes) {
+			*link = b->next;
+			release_shape(b->shape);
+			free(b);
+		} else {
+			link = &b->next;
+		}
+	}
+}
+
+static bool remember_blob(struct wm_kosm_obj *k, uint64_t offset, uint64_t bytes, struct wm_rt_shape *shape)
+{
+	if (offset > k->size || bytes > k->size - offset)
+		return false;
+	struct wm_rt_blob *b = malloc(sizeof(*b));
+	if (!b)
+		return false;
+	shape->refs++;
+	forget_blobs(k, offset, bytes);
+	*b = (struct wm_rt_blob){.next = k->rt_blobs, .offset = offset, .bytes = bytes, .shape = shape};
+	k->rt_blobs = b;
+	return true;
+}
+
+bool wm_rt_store_blob(obj_handle_t buffer, uint64_t va, const struct wm_rt_storage *s)
+{
+	struct object *o = get(buffer, K_BUFFER);
+	return o && remember_blob(&o->u.kosm, va - o->u.kosm.gpu_address, wm_rt_export_bytes(s, true), s->shape);
+}
+
+static struct wm_rt_shape *mapped_shape(const struct wm_kosm_obj *k, uint64_t off, uint64_t available,
+					uint64_t *length)
+{
+	static const uint64_t id[] = PVG_RT_SERIAL_ID;
+	uint64_t h[7], meta[2];
+	if (!k->cpu_va || available < 72 || off > k->size || available > k->size - off)
+		return NULL;
+	const unsigned char *src = (const unsigned char *)k->cpu_va + off;
+	if (memcmp(src, id, sizeof(id)))
+		return NULL;
+	memcpy(h, src, sizeof(h));
+	if (h[6] > PVG_RT_MAX_INSTANCES || h[4] > available || h[4] < 72 + h[6] * 8)
+		return NULL;
+	memcpy(meta, src + 56 + h[6] * 8, sizeof(meta));
+	uint32_t type = (uint32_t)meta[0], flags = meta[0] >> 32;
+	if (flags & ~31u)
+		return NULL;
+	*length = h[4];
+	if (type == KOSM_AS2_TOP)
+		return h[6] == meta[1] && h[4] == 72 + 72 * h[6] ? make_shape(type, flags, (uint32_t)h[6]) : NULL;
+	uint64_t offset = meta[1] * WM_RT_DESC_BYTES;
+	if (type != KOSM_AS2_BOTTOM || h[6] || meta[1] > PVG_RT_MAX_GEOMETRIES || h[4] < 72 + offset)
+		return NULL;
+	struct wm_rt_shape *s = make_shape(type, flags, (uint32_t)meta[1]);
+	if (!s)
+		return NULL;
+	for (uint32_t i = 0; i < s->count; ++i) {
+		uint64_t d[7];
+		memcpy(d, src + 72 + WM_RT_DESC_BYTES * i, sizeof(d));
+		bool boxes = (uint32_t)d[0] == 1;
+		struct pvg_rt_geometry *g = &s->geometries[i];
+		*g = (struct pvg_rt_geometry){
+			.boxes = boxes, .flags = d[0] >> 32, .format = boxes ? 0 : d[2] >> 32,
+			.vertices = boxes ? (uint32_t)d[1] : d[3] >> 32, .stride = boxes ? d[3] : d[6],
+			.input = offset + (!boxes && d[1] ? 48 : 0), .transform = !boxes && d[1] ? offset : 0,
+		};
+		if ((uint32_t)d[0] > 1 || (boxes && d[1] > UINT32_MAX) || g->stride != wm_rt_capture_stride(g) ||
+		    (!boxes && (!wm_rt_format(g->format).size || g->vertices % 3 || (g->transform && !g->vertices))))
+			goto invalid;
+		offset += wm_rt_capture_bytes(g, boxes ? g->vertices : g->vertices / 3);
+	}
+	if (h[4] == 72 + offset)
+		return s;
+invalid:
+	release_shape(s);
+	return NULL;
+}
+
+// Track full serialized copies at replay, including a mapped upload into a
+// default heap. Patching the pointer array does not change the stored shape.
+void wm_rt_track_copy(obj_handle_t src, uint64_t src_offset, obj_handle_t dst, uint64_t dst_offset, uint64_t bytes)
+{
+	if (bytes < 72)
+		return;
+	EnterCriticalSection(&lock);
+	struct object *a = get(src, K_BUFFER), *b = get(dst, K_BUFFER);
+	if (a && b) {
+		struct wm_kosm_obj *from = &a->u.kosm, *to = &b->u.kosm;
+		uint64_t n;
+		struct wm_rt_shape *upload = mapped_shape(from, src_offset, bytes, &n);
+		if (upload) {
+			remember_blob(to, dst_offset, n, upload);
+			release_shape(upload);
+		} else if (from->rt_blobs) {
+			// A copy can cover a range containing multiple blobs. The
+			// source and destination ranges must be disjoint.
+			for (struct wm_rt_blob *p = from->rt_blobs; p; p = p->next) {
+				uint64_t delta = p->offset - src_offset;
+				if (delta <= bytes && p->bytes <= bytes - delta && dst_offset <= UINT64_MAX - delta)
+					remember_blob(to, dst_offset + delta, p->bytes, p->shape);
+			}
+		}
+	}
+	LeaveCriticalSection(&lock);
+}
+
+bool wm_rt_decode_blob(obj_handle_t buffer, uint64_t va, struct pvg_rt_inputs *in)
+{
+	struct object *o = get(buffer, K_BUFFER);
+	if (!o)
+		return false;
+	struct wm_kosm_obj *k = &o->u.kosm;
+	uint64_t offset = va - k->gpu_address, size;
+	if (offset >= k->size)
+		return false;
+	struct wm_rt_shape *s = mapped_shape(k, offset, k->size - offset, &size);
+	if (!s) {
+		for (struct wm_rt_blob *b = k->rt_blobs; b; b = b->next)
+			if (b->offset == offset) {
+				s = b->shape;
+				s->refs++;
+				break;
+			}
+	}
+	if (!s)
+		return false;
+	bool top = s->type == KOSM_AS2_TOP;
+	*in = (struct pvg_rt_inputs){.top = top, .count = s->count, .flags = s->flags};
+	if (top) {
+		in->instances = va + 72 + 8ull * s->count;
+	} else if (s->count) {
+		struct pvg_rt_geometry *g = malloc(s->count * sizeof(*g));
+		if (!g) {
+			release_shape(s);
+			return false;
+		}
+		in->geometries = g;
+		for (uint32_t i = 0; i < s->count; ++i) {
+			g[i] = s->geometries[i];
+			g[i].input += va + 72;
+			if (g[i].transform)
+				g[i].transform += va + 72;
+		}
+	}
+	release_shape(s);
+	return true;
+}
+
 #define RT_BUCKETS 4096u
 static struct wm_rt_storage *buckets[RT_BUCKETS];
 
@@ -140,11 +354,13 @@ static void unlink_storage(struct wm_rt_storage *s, uint64_t after)
 	if (*link)
 		*link = s->bucket_next;
 	wm_kosm_defer_id_destroy(s->id, after);
+	release_shape(s->shape);
 	free(s);
 }
 
 void wm_rt_free_buffer(struct wm_kosm_obj *k, uint64_t after)
 {
+	forget_blobs(k, 0, k->size);
 	while (k->structures) {
 		struct wm_rt_storage *s = k->structures;
 		k->structures = s->next;

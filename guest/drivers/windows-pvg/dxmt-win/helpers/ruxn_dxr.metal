@@ -28,7 +28,7 @@ static inline void rt_prepare(constant RTParams &p, uint i) {
     return;
   device uint *sbt = (device uint *)(header + 8);
   device ulong *saved = (device ulong *)(p.dst + offset + 64ul * i);
-  if (p.copy) {
+  if (p.copy == 1) {
     for (uint k = 0; k < 8; ++k)
       saved[k] = ((device const ulong *)(p.src + offset + 64ul * i))[k];
     sbt[i] = ((device const uint *)(p.src + 64))[i];
@@ -45,6 +45,11 @@ static inline void rt_prepare(constant RTParams &p, uint i) {
   uint id_mask = src ? src[12] : 0u;
   uint offset_flags = src ? src[13] : 0u;
   ulong child = src ? ((device const ulong *)src)[7] : 0ul;
+  if (p.copy == 2) {
+    // The application may have relocated or replaced the referenced BLAS.
+    child = ((device const ulong *)(p.src - 16ul - 8ul * p.count))[i];
+    saved[7] = child;
+  }
   out[12] = (offset_flags >> 24) & 15u;
   out[13] = id_mask >> 24;
   out[14] = offset_flags & 0x00ffffffu;
@@ -88,6 +93,48 @@ static inline void rt_capture(constant RTCapture &p, uint i) {
     dst[j] = index < p.vertices && j < p.bytes ? src[j] : 0;
 }
 
+struct RTExport {
+  ulong dst, src, id[4], bytes, result, words;
+  uint count, type, flags, serial;
+};
+
+// Serialization = DXR header + patchable BLAS pointers + shape + payload.
+// Visualization = tools header + the same payload with absolute GPU VAs.
+static inline void rt_export(constant RTExport &p, uint i) {
+  device ulong *dst = (device ulong *)p.dst;
+  device const ulong *src = (device const ulong *)p.src;
+  uint children = p.type == 2 ? p.count : 0;
+  if (p.serial) {
+    if (!i) {
+      for (uint j = 0; j < 4; ++j)
+        dst[j] = p.id[j];
+      dst[4] = p.bytes;
+      dst[5] = p.result;
+      dst[6] = children;
+      dst[7 + children] = ulong(p.type) | (ulong(p.flags) << 32);
+      dst[8 + children] = p.count;
+    }
+    if (i < children)
+      dst[7 + i] = src[8ul * i + 7];
+    dst += 9 + children;
+  } else {
+    if (!i)
+      dst[0] = ulong(p.type == 1) | (ulong(p.count) << 32);
+    ++dst;
+  }
+  if (i >= p.words)
+    return;
+  ulong value = src[i];
+  if (!p.serial && p.type == 1 && i < 7u * p.count && value) {
+    // Both triangle and AABB descriptors are seven 64-bit words.
+    uint field = i % 7;
+    bool boxes = uint(src[i - field]) != 0;
+    if (boxes ? field == 2 : field == 1 || field == 5)
+      value += p.dst + 8ul - 64ul;
+  }
+  dst[i] = value;
+}
+
 struct RTRepack {
   ulong src, dst;
   uint count, stride, bytes, pad;
@@ -111,6 +158,10 @@ static inline void rt_repack(constant RTRepack &p, uint i) {
   rt_capture(p, i);
 }
 
+[[kernel]] void ruxn_rt_export(constant RTExport &p [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  rt_export(p, i);
+}
+
 [[kernel]] void ruxn_rt_copy(constant ulong *p [[buffer(0)]], uint i [[thread_position_in_grid]]) {
   if (i < p[2])
     ((device ulong *)p[0])[i] = ((device const ulong *)p[1])[i];
@@ -125,5 +176,7 @@ static inline void rt_repack(constant RTRepack &p, uint i) {
 [[kernel]] void ruxn_rt_size(constant ulong *p [[buffer(0)]]) {
   device ulong *dst = (device ulong *)p[0];
   *dst = p[2] ? p[1] : max(*dst, p[1]);
+  if (p[2] == 2)
+    dst[1] = p[3];
 }
 #endif

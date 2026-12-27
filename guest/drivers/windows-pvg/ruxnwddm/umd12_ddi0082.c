@@ -268,16 +268,23 @@ SAME_SLOT(RT_DDI_GEOMETRY, RT_GEOMETRY, Triangles.IndexBuffer);
 SAME_SLOT(RT_DDI_GEOMETRY, RT_GEOMETRY, AABBs.AABBs);
 SAME_SLOT(RT_DDI_POST, RT_POST, InfoType);
 
-// RT v2 has no portable on-disk representation. A stub returning zero
-// would claim an arbitrary serialized object was compatible with this GPU.
 static D3D12DDI_DRIVER_MATCHING_IDENTIFIER_STATUS APIENTRY rt_check_identifier(
 		D3D12DDI_HDEVICE h, D3D12DDI_SERIALIZED_DATA_TYPE type,
 		const D3D12DDI_SERIALIZED_DATA_DRIVER_MATCHING_IDENTIFIER_0054 *id)
 {
-	(void)h;
-	(void)type;
-	(void)id;
-	return D3D12DDI_DRIVER_MATCHING_IDENTIFIER_UNSUPPORTED_TYPE;
+	UMD12_DEVICE *dev = h.pDrvPrivate;
+	ID3D12Device5 *device;
+	D3D12_SERIALIZED_DATA_DRIVER_MATCHING_IDENTIFIER data;
+	_Static_assert(sizeof(data) == sizeof(*id), "DXR serialization identifier");
+	if (!dev || !dev->inner ||
+	    FAILED(ID3D12Device_QueryInterface(dev->inner, &IID_ID3D12Device5, (void **)&device)))
+		return D3D12DDI_DRIVER_MATCHING_IDENTIFIER_UNSUPPORTED_TYPE;
+	if (id)
+		umd_copy(&data, id, sizeof(data));
+	D3D12_DRIVER_MATCHING_IDENTIFIER_STATUS status = ID3D12Device5_CheckDriverMatchingIdentifier(
+		device, (D3D12_SERIALIZED_DATA_TYPE)type, id ? &data : NULL);
+	ID3D12Device5_Release(device);
+	return (D3D12DDI_DRIVER_MATCHING_IDENTIFIER_STATUS)status;
 }
 
 static void APIENTRY get_rt_as_prebuild_info(D3D12DDI_HDEVICE h, const RT_DDI_INPUTS *inputs,

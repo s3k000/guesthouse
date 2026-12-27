@@ -19,6 +19,8 @@ struct WMTMemoryPointer { void *ptr; };
 struct wm_kosm_obj {
 	uint64_t size, gpu_address;
 	int subkind;
+	void *cpu_va;
+	struct wm_rt_blob *rt_blobs;
 	struct wm_rt_storage *structures;
 };
 struct object { struct { struct wm_kosm_obj kosm; } u; };
@@ -146,6 +148,13 @@ static void *wm_kosm_stream_emit_fixed(struct wm_kosm_cb *cb, uint32_t bytes)
 	return r;
 }
 
+bool wm_rt_alloc_scratch(struct wm_kosm_cb *cb, uint64_t length, uint64_t *gpu)
+{
+	assert(cb && length && length <= 4096);
+	*gpu = 0x30000;
+	return true;
+}
+
 #include "../wm_kosm_rt.c"
 #include "../wm_kosm_rt_encode.c"
 
@@ -246,6 +255,51 @@ int main(void)
 	b = (void *)(records + words - KOSM_WORDS(*b));
 	assert(!cb.failed && kosm_hdr_arg(b->hdr) == KOSM_AS2_UPDATE && b->src == compact && b->dst == compact);
 	assert(wm_rt_lookup(1, cmd.dst)->size == 2048);
+	// Record deserialize before serialize, replay in the opposite order.
+	// A subsequent copy moves the blob, then the original AS changes role.
+	struct pvg_rt_command load = {.operation = PVG_RT_DESERIALIZE, .src_buffer = 1, .dst_buffer = 1,
+		.src = 0x1b000, .dst = 0x1c000};
+	struct pvg_rt_command save = {.operation = PVG_RT_SERIALIZE, .src_buffer = 1, .dst_buffer = 1,
+		.src = 0x10000, .dst = 0x1a000};
+	wm_rt_encode(&e, &save);
+	assert(!cb.failed && wm_rt_export_bytes(wm_rt_lookup(1, save.src), true) == 168);
+	wm_rt_track_copy(1, 0xa000, 1, 0xb000, 168);
+	cmd.operation = PVG_RT_CLONE;
+	cmd.src = 0x11000;
+	cmd.dst = save.src;
+	wm_rt_encode(&e, &cmd);
+	wm_rt_encode(&e, &load);
+	b = (void *)(records + words - KOSM_WORDS(*b));
+	assert(!cb.failed && b->type == KOSM_AS2_BOTTOM && b->count == 1);
+	assert(kosm_u64_get(geometry[0].input) == load.src + 72 + 56);
+	save.src = 0x11000;
+	save.dst = load.src;
+	wm_rt_encode(&e, &save);
+	wm_rt_encode(&e, &load);
+	b = (void *)(records + words - KOSM_WORDS(*b));
+	assert(!cb.failed && b->type == KOSM_AS2_TOP && b->count == 4);
+	assert(wm_rt_export_bytes(wm_rt_lookup(1, load.dst), false) == 264);
+	// Standalone upload with no per-address metadata.
+	uint64_t upload[21] = PVG_RT_SERIAL_ID;
+	upload[4] = sizeof(upload);
+	upload[5] = 4096;
+	upload[7] = KOSM_AS2_BOTTOM;
+	upload[8] = 1;
+	upload[11] = (uint64_t)PVG_RT_R32G32B32_FLOAT << 32;
+	upload[12] = 3ull << 32;
+	upload[14] = 120;
+	upload[15] = 12;
+	buffer.u.kosm.cpu_va = upload;
+	struct pvg_rt_inputs info;
+	assert(wm_rt_decode_blob(1, 0x10000, &info));
+	assert(info.count == 1 && info.geometries->input == 0x10000 + 128 && info.geometries->vertices == 3);
+	free((void *)info.geometries);
+	upload[4]--;
+	assert(!wm_rt_decode_blob(1, 0x10000, &info));
+	upload[4]++;
+	upload[8] = UINT64_MAX;
+	assert(!wm_rt_decode_blob(1, 0x10000, &info));
+	buffer.u.kosm.cpu_va = NULL;
 	wm_rt_free_buffer(&buffer.u.kosm, 10);
 	assert(destroys == creates && !wm_rt_lookup(1, cmd.src));
 	puts("RT v2 query/cache, build/refit, TLAS, postbuild, compact, clone and retirement passed");
