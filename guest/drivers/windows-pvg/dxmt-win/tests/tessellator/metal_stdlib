@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: MIT
+//
+// As much of Metal's standard library as air_tessellation.metal uses, so that its functions run on the CPU.
+#pragma once
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+
+using uint = uint32_t;
+using ushort = uint16_t;
+using ulong = uint64_t;
+using half = _Float16;
+#define constant
+#define object_data
+#define threadgroup
+
+namespace metal {
+using std::ceil;
+using std::clamp;
+using std::floor;
+using std::isnan;
+using std::max;
+using std::min;
+
+template <typename T> struct vec2 {
+  T x, y;
+  vec2() : x(), y() {}
+  template <typename A> vec2(A a) : x(T(a)), y(T(a)) {}
+  template <typename A, typename B> vec2(A a, B b) : x(T(a)), y(T(b)) {}
+  template <typename A> vec2(vec2<A> a) : x(T(a.x)), y(T(a.y)) {}
+  T operator[](int i) const { return i ? y : x; }
+  // unsigned only: Metal counts in 32 bits, as uint does here
+  friend vec2 operator*(vec2 a, vec2 b) { return {a.x * b.x, a.y * b.y}; }
+  friend vec2 operator+(vec2 a, vec2 b) { return {a.x + b.x, a.y + b.y}; }
+  friend vec2 operator/(vec2 a, vec2 b) { return {a.x / b.x, a.y / b.y}; }
+};
+using ushort2 = vec2<ushort>;
+using uint2 = vec2<uint>;
+using float2 = vec2<float>;
+struct float4 { float x, y, z, w; };
+
+template <typename T> vec2<T> min(vec2<T> a, vec2<T> b) { return {std::min(a.x, b.x), std::min(a.y, b.y)}; }
+template <typename T> T select(T a, T b, bool c) { return c ? b : a; }
+inline char select(char a, char b, bool c) { return c ? b : a; }
+inline uint clz(uint v) { return v ? __builtin_clz(v) : 32; }
+inline half floor(half v) { return half(__builtin_floorf(float(v))); }
+inline half ceil(half v) { return half(__builtin_ceilf(float(v))); }
+
+enum class mem_flags { mem_none };
+inline void simdgroup_barrier(mem_flags) {}
+inline bool simd_all(bool v) { return v; } // the caller runs one thread after the other
+
+// The threads of an object group run one after the other here.
+enum memory_order { memory_order_relaxed };
+using atomic_int = int;
+inline int atomic_fetch_add_explicit(int *at, int n, memory_order) { int old = *at; *at += n; return old; }
+
+enum class topology { triangle };
+struct mesh_data {
+  static constexpr int kMost = 133 * 3;
+  int index[kMost], primitives = 0;
+  bool outside = false;
+  void set_index(int i, int vertex) {
+    if (i < 0 || i >= kMost) outside = true;
+    else index[i] = vertex;
+  }
+  void set_primitive_count(int n) { primitives = n; }
+};
+template <typename V, typename P, int Vertices, int Primitives, topology T> using mesh = mesh_data &;
+} // namespace metal
