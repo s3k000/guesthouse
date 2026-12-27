@@ -41,7 +41,7 @@ struct slab_block {
 struct wm_kosm_slab {
 	bool used;
 	bool streams;
-	uint64_t empty_since;
+	uint64_t empty_since, empty_after;	// a time, a commit
 	uint32_t region_id;
 	uint32_t region_serial;
 	uint32_t size;
@@ -112,6 +112,7 @@ static unsigned heap_slabs;
 static uint64_t next_slab_check;
 static bool slabs_empty;	// some may be
 static unsigned retire_count, retire_cap;
+static uint64_t ids_after;	// the last commit an object that goes waits for
 static uint64_t retire_earliest = UINT64_MAX;
 
 static uint32_t stage_region_id, stage_region_serial;
@@ -431,12 +432,13 @@ static bool ring_read_soon(uint64_t until)
 
 // The Mac reads the kernel's ring, with the regions that go, before this one.
 // So a region goes only when the Mac has read of all objects that went before
-// it: a texture may lie on it.
+// it: a texture may lie on it. Never, once nothing is told any more: the kernel
+// takes everything back when the process ends.
 static bool destroys_read(void)
 {
 	if (destroys_end > published)
 		wm_kosm_publish();
-	return !ring_usable() || __atomic_load_n(&hdr->ring_tail, __ATOMIC_ACQUIRE) >= destroys_end;
+	return ring_usable() && __atomic_load_n(&hdr->ring_tail, __ATOMIC_ACQUIRE) >= destroys_end;
 }
 
 // winemetal's one lock is let go while a thread sleeps for the Mac. That can

@@ -230,3 +230,84 @@ static void one_makes_it(void)
 
 static void slabs_at_once(void) { memory_at_once(false); }
 static void private_slabs_at_once(void) { memory_at_once(true); }
+
+static void reap(void)
+{
+	EnterCriticalSection(&lock);
+	wm_kosm_reap();
+	LeaveCriticalSection(&lock);
+}
+
+// The texture goes while commands are recorded, the bytes after those were
+// thrown away: no commit comes that the texture waited for.
+static void commands_thrown_away(void)
+{
+	obj_handle_t fill[4];
+
+	for (int i = 0; i < 4; i++)	// the next 4 MiB lie alone in new memory
+		fill[i] = new_buffer(4u << 20, false);
+	NSObject_release(commit(0));
+	mac_check_quiet();
+	unsigned regions = mac_regions;
+
+	for (unsigned size = 4; size <= 5; size++) {	// shared with others, and its own
+		struct WMTTextureInfo info = texture_info(64);
+		obj_handle_t bytes = new_buffer(size << 20, false), t;
+
+		info.type = WMTTextureTypeTextureBuffer;
+		info.height = 1;
+		t = MTLBuffer_newTexture(bytes, &info, 0, 256);
+		check(t && mac_regions == regions + 1, "no texture over new memory");
+		obj_handle_t pool = NSAutoreleasePool_alloc_init();
+
+		MTLCommandEncoder_endEncoding(MTLCommandBuffer_computeCommandEncoder(MTLCommandQueue_commandBuffer(queue), false));
+		NSObject_release(t);
+		NSObject_release(pool);
+		NSObject_release(bytes);
+		for (int i = 0; i < 3; i++) {
+			reap();
+			Sleep(300);
+		}
+		check(!mac_faults, "memory went before its texture");
+		for (int i = 0; i < 4; i++) {
+			NSObject_release(commit(0));
+			mac_check_quiet();
+			Sleep(300);
+		}
+		check(mac_regions == regions, "memory not given back");
+	}
+	for (int i = 0; i < 4; i++)
+		NSObject_release(fill[i]);
+}
+
+// The GPU hangs while the Mac reads on, with more to tell it than there is
+// room for. Nothing is told any more, so nothing may be taken from under it.
+static void nothing_goes_when_lost(void)
+{
+	enum { MANY = 40000 };
+	static obj_handle_t fences[MANY];
+
+	NSObject_release(commit(0));
+	for (unsigned i = 0; i < MANY; i++)
+		fences[i] = MTLDevice_newFence(0);
+	obj_handle_t own = texture_over_bytes(5u << 20), shared = texture_over_bytes(4u << 20);
+
+	mac_check_quiet();
+	stand_in_scale = 200;
+	mac_blocked = GetTickCount64() + 5000;
+	for (unsigned i = 0; i < MANY; i++)
+		NSObject_release(fences[i]);
+	NSObject_release(own);
+	NSObject_release(shared);
+	mac_gpu_hangs = true;
+	NSObject_release(commit(0));
+	while (!RuxnKosmGpuLost())
+		Sleep(200);
+	unsigned regions = mac_regions;
+
+	for (int i = 0; i < 3; i++) {
+		reap();
+		Sleep(300);
+	}
+	check(mac_regions == regions, "memory given back behind the Mac's back");
+}

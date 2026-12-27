@@ -13,9 +13,9 @@
 #define MOST_IDS (1u << 20)
 #define WORK 65536u
 
-_Atomic unsigned stand_in_scale = 40, mac_build_ms, mac_map_ms, mac_faults, mac_commits, mac_pipelines, mac_libraries, mac_regions, mac_ring_waits, mac_heaps, mac_textures, mac_destroyed, log_failed;
+_Atomic unsigned stand_in_scale = 40, mac_build_ms, mac_map_ms, mac_faults, mac_commits, mac_pipelines, mac_libraries, mac_regions, mac_ring_waits, mac_heaps, mac_textures, mac_destroyed, mac_region_asks, log_failed;
 _Atomic uint64_t mac_blocked;
-_Atomic bool mac_hangs;
+_Atomic bool mac_hangs, mac_gpu_hangs;
 
 CRITICAL_SECTION lock;
 
@@ -279,6 +279,8 @@ static void finish(const struct work *w)
 {
 	const uint8_t *p;
 
+	if (mac_gpu_hangs && w->op != KOSM_OP_CREATE_LIBRARY)
+		return;
 	switch (w->op) {
 	case KOSM_OP_CREATE_LIBRARY:
 		p = bytes_of(w, w->size);
@@ -434,6 +436,7 @@ bool pvg_kmt_kosm_escape(unsigned command, void *buf, unsigned size, LONG *statu
 			regions[i].mapped = 0;
 			regions[i].live = regions[i].asked = true;
 			mac_regions++;
+			mac_region_asks++;
 			r->serial = ++regions[i].serial;
 			r->region = i;
 			r->user_va = (uintptr_t)regions[i].va;

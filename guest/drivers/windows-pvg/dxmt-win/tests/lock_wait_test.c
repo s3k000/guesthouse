@@ -681,6 +681,8 @@ int main(int argc, char **argv)
 		{ "views of two heaps in one place of the table", views_kept, false, "2" },
 		{ "the same, second half", views_kept, false, "2", 1 },
 		{ "textures over bytes that go with them", textures_over_bytes },
+		{ "commands thrown away between a texture and its bytes", commands_thrown_away },
+		{ "nothing goes when the GPU is lost", nothing_goes_when_lost, true },
 		{ "much goes and much comes during a build", much_goes_and_comes },
 		{ "a view that fails beside a kept one", view_that_fails, false, "2" },
 		{ "everything at once", everything_at_once },
