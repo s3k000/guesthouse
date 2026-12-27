@@ -413,6 +413,10 @@ clears some of a volume's depth slices. It compares each byte with what
 Direct3D asks for, so `warp` has to pass, too. The largest texture has 64 texels
 a side and no shader has a loop.
 
+The last two cases read a volume right after a clear or a shader's writes, and
+again after a copy. Wrong only the first time, a write was not visible yet;
+wrong each time, the read goes to the wrong place.
+
     aarch64-w64-mingw32-clang -std=c11 -O2 -Wall -Wextra -Werror \
         dxmt-win/tests/slices.c -o slices.exe -ld3d12 -ld3dcompiler -ldxgi -ldxguid
     slices.exe warp
