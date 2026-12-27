@@ -357,23 +357,38 @@ int rt_write_ppm(const char *path, UINT w, UINT h, const UINT *rgba)
 	return 0;
 }
 
+// The event serves all waits, and one that was given up still sets it later.
+// So only the fence says that the work is done.
+static bool fence_reached(struct rt_ctx *c, UINT64 val, DWORD limit_ms)
+{
+	ULONGLONG start = GetTickCount64(), gone;
+
+	while (ID3D12Fence_GetCompletedValue(c->fence) < val) {
+		gone = GetTickCount64() - start;
+		if (gone >= limit_ms)
+			return false;
+		WaitForSingleObject(c->event, limit_ms - (DWORD)gone);
+	}
+	return true;
+}
+
 int rt_wait(struct rt_ctx *c, UINT64 val, const char *label)
 {
-	DWORD w;
-
 	if (ID3D12Fence_GetCompletedValue(c->fence) >= val)
 		return 0;
 	RT_CHECK("SetEventOnCompletion", ID3D12Fence_SetEventOnCompletion(c->fence, val, c->event));
-	w = WaitForSingleObject(c->event, c->timeout_ms);
-	if (w != WAIT_OBJECT_0) {
-		printf("  FAIL: fence timeout after %u ms (%s, wait=0x%lx, completed=%llu/%llu)\n",
-		       c->timeout_ms, label ? label : "?", (unsigned long)w,
-		       (unsigned long long)ID3D12Fence_GetCompletedValue(c->fence),
-		       (unsigned long long)val);
+	if (fence_reached(c, val, c->timeout_ms))
+		return 0;
+	printf("  FAIL: fence timeout after %u ms (%s, completed=%llu/%llu)\n", c->timeout_ms, label ? label : "?",
+	       (unsigned long long)ID3D12Fence_GetCompletedValue(c->fence), (unsigned long long)val);
+	fflush(stdout);
+	// The next case must not begin while the GPU still works on this one.
+	if (!fence_reached(c, val, RT_GIVE_UP_MS)) {
+		printf("  FAIL: still not done after %u ms more, the cases after this one are left out\n", RT_GIVE_UP_MS);
 		fflush(stdout);
-		return 1;
+		ExitProcess(3);
 	}
-	return 0;
+	return 1;
 }
 
 int rt_alloc_list(struct rt_ctx *c, ID3D12CommandAllocator **alloc, ID3D12GraphicsCommandList4 **cl)

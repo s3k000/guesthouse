@@ -26,6 +26,7 @@
 #define RT_DEFAULT_W 64u
 #define RT_DEFAULT_H 64u
 #define RT_DEFAULT_TIMEOUT_MS 10000u
+#define RT_GIVE_UP_MS		60000u	// after a timeout
 
 #define RT_ALIGN(v, a) (((UINT64)(v) + ((UINT64)(a) - 1u)) & ~((UINT64)(a) - 1u))
 

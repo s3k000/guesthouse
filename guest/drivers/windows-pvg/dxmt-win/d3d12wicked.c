@@ -189,23 +189,37 @@ int wk_write_ppm(const char *path, UINT w, UINT h, const UINT *rgba)
 	return 0;
 }
 
+// The event serves all waits, and one that was given up still sets it later.
+// So only the fence says that the work is done.
+static bool fence_reached(struct wk_ctx *c, UINT64 val, DWORD limit_ms)
+{
+	ULONGLONG start = GetTickCount64(), gone;
+
+	while (ID3D12Fence_GetCompletedValue(c->fence) < val) {
+		gone = GetTickCount64() - start;
+		if (gone >= limit_ms)
+			return false;
+		WaitForSingleObject(c->event, limit_ms - (DWORD)gone);
+	}
+	return true;
+}
+
 int wk_wait(struct wk_ctx *c, UINT64 val, const char *label)
 {
-	DWORD w;
-
 	if (ID3D12Fence_GetCompletedValue(c->fence) >= val)
 		return 0;
 	WK_CHECK("SetEventOnCompletion", ID3D12Fence_SetEventOnCompletion(c->fence, val, c->event));
-	w = WaitForSingleObject(c->event, c->timeout_ms);
-	if (w == WAIT_TIMEOUT) {
-		printf("  FAIL: fence timeout (%u ms) at %s\n", c->timeout_ms, label);
-		return 1;
+	if (fence_reached(c, val, c->timeout_ms))
+		return 0;
+	printf("  FAIL: fence timeout (%u ms) at %s\n", c->timeout_ms, label);
+	fflush(stdout);
+	// The next case must not begin while the GPU still works on this one.
+	if (!fence_reached(c, val, WK_GIVE_UP_MS)) {
+		printf("  FAIL: still not done after %u ms more, the cases after this one are left out\n", WK_GIVE_UP_MS);
+		fflush(stdout);
+		ExitProcess(3);
 	}
-	if (w != WAIT_OBJECT_0) {
-		printf("  FAIL: WaitForSingleObject=%lu at %s\n", (unsigned long)w, label);
-		return 1;
-	}
-	return 0;
+	return 1;
 }
 
 int wk_alloc_list(struct wk_ctx *c, ID3D12CommandAllocator **alloc, ID3D12GraphicsCommandList4 **cl)

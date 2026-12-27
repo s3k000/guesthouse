@@ -540,7 +540,8 @@ static DWORD WINAPI mtq_compute_worker(LPVOID param)
 			goto done;
 		if (ID3D12Fence_GetCompletedValue(a->fence) < fval) {
 			ID3D12Fence_SetEventOnCompletion(a->fence, fval, a->ev);
-			if (WaitForSingleObject(a->ev, a->c->timeout_ms) != WAIT_OBJECT_0)
+			if (WaitForSingleObject(a->ev, a->c->timeout_ms) != WAIT_OBJECT_0 ||
+			    ID3D12Fence_GetCompletedValue(a->fence) < fval)
 				goto done;
 		}
 	}

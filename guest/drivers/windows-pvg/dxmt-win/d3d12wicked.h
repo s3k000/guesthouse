@@ -25,6 +25,7 @@
 #define WK_W 64u
 #define WK_H 64u
 #define WK_TIMEOUT_MS 15000u
+#define WK_GIVE_UP_MS		60000u	// after a timeout
 #define WK_ALIGN(v, a) (((UINT64)(v) + ((UINT64)(a) - 1u)) & ~((UINT64)(a) - 1u))
 
 #define WK_CHECK(what, call) \
