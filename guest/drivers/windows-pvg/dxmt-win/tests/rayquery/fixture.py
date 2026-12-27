@@ -60,6 +60,13 @@ packet = words(0x52585650, 1, 2, 0, 1, 4, 2, 0) + exports + binding + words(len(
 (out / 'pipeline.rt').write_bytes(packet)
 (out / 'invalid.rt').write_bytes(packet[:-4])
 
+# Two names share Callable's layout, while a third name uses the next
+# DWORD in the same shader record. Preserve independent exported IDs.
+aliases = b''.join(words(0, key('Callable'), key(n)) for n in ('Same', 'Shifted'))
+layouts = words(key('Same'), 1, 0, 1, 0, 1) + words(key('Shifted'), 1, 0, 1, 4, 1)
+packet = words(0x52585650, 1, 2, 0, 1, 6, 4, 0) + exports + aliases + binding + layouts + words(len(lib)) + lib
+(out / 'aliases.rt').write_bytes(packet)
+
 # t0/u0 in the ray-generation record. Descriptor tables carry a GPU VA,
 # followed by the same 32-byte entries as global tables, including metadata.
 for name, srv, uav in [('descriptors', (3, 0, 0), (4, 8, 0)),
