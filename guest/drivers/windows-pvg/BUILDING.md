@@ -405,6 +405,36 @@ Clipping a triangle at the viewport or a depth boundary can also split
 coverage into two fragments and produce an extra write on the cut. This
 test keeps the triangle within the clip volume.
 
+## Sample positions and region resolves
+
+The driver passes one pattern per pixel to Metal. Test the conversion from
+signed sixteenths of a pixel and the shader reduction code on the host.
+
+    cc -std=c11 -Wall -Wextra -Werror dxmt-win/tests/sample_positions_test.c -o positions
+    ./positions
+    c++ -std=c++17 -Wall -Wextra -Werror dxmt-win/tests/resolve_test.cpp -o resolve
+    ./resolve
+
+Use the Windows executable from the preceding section for coverage.
+The region test uses a 64 by 64 target with a 34 by 34 rectangle moved
+to a different origin. It checks every pixel, including the untouched
+area. Signed and unsigned integer colors exercise minimum and maximum.
+Depth and floating point also exercise average. A separate copy keeps
+all four samples before reducing them.
+
+    ps_uav.exe dxmt 12 positions
+    aarch64-w64-mingw32-clang -std=c11 -O2 -Wall -Wextra -Werror \
+        dxmt-win/tests/resolve_region.c -o resolve_region.exe -ld3d12 -ld3dcompiler -ldxgi -ldxguid
+    resolve_region.exe dxmt
+    resolve_region.exe system
+    resolve_region.exe warp
+    resolve_region.exe system faces
+
+A complete average color resolve uses the Metal store action. The other
+modes use a cached pipeline and draw directly into the destination.
+In-place decompression needs no work because Metal exposes uncompressed
+values to the next reader.
+
 ## Checking D3D12 logic operations
 
 Build DXMT and winemetal together when changing the pipeline interface.
