@@ -61,6 +61,7 @@ static uint32_t tables[8][8]; // shader records
 static std::vector<Event> ran;
 static unsigned gaveUp, afterwards; // how often, and command buffers since
 static unsigned handed;
+static unsigned failing; // this command buffer from now on ends with an error
 
 static void
 write_table(uint32_t constant) {
@@ -121,13 +122,14 @@ meanwhile(std::function<void()> &f) {
 struct Commands {
   std::atomic_uint64_t *places; // the queue's, counted down when one is free
   std::vector<std::function<void(EncoderState &)>> list; // an empty one begins an encoder
-  bool committed = false, done = false;
+  bool committed = false, done = false, failed = false;
   void
   run() {
     if (done || !committed)
       return;
     done = true;
     --*places;
+    failed = failing && !--failing; // everything ran, and yet it is lost
     EncoderState state;
     for (auto &c : list)
       if (c)
@@ -232,6 +234,7 @@ struct CommandBuffer {
     pending.push_back(commands);
     ++handed;
   }
+  int status() const { return commands->failed ? WMTCommandBufferStatusError : commands->done ? WMTCommandBufferStatusCompleted : WMTCommandBufferStatusCommitted; }
   void
   waitUntilCompleted() {
     while (!pending.empty() && !commands->done) {
@@ -252,6 +255,7 @@ extern "C" void
 RuxnKosmGiveUp(const char *) {
   ++gaveUp;
 }
+extern "C" bool RuxnKosmGpuLost(void) { return gaveUp; }
 
 namespace dxmt {
 using mutex = std::mutex;
@@ -775,6 +779,27 @@ main() {
       CHECK(!*f);
   }
   CHECK(built > 100);
+  // The GPU is lost behind an answer: nothing is launched on its word.
+  unsigned errors = 0;
+  for (uint32_t seed = 0; seed < 500; ++seed) {
+    Program p(seed, &device, several, single);
+    p.build();
+    for (uint32_t i = 0; i < 8; ++i)
+      tables[i][0] = i % 5;
+    ran.clear();
+    failing = 1;
+    MTLD3D12CommandQueueImpl queue(&device);
+    queue.Execute({p.list.allocator.first});
+    if (handed > 0 && gaveUp) {
+      ++errors;
+      CHECK(gaveUp == 1);
+      for (auto &e : ran)
+        CHECK(e.kernel == 4); // the object with one shader asks nothing
+    }
+    queue.Finish();
+    failing = gaveUp = afterwards = 0;
+  }
+  CHECK(errors > 300);
   // A kernel that cannot be made: the device is given up, and what ran is right.
   MTLD3D12Device broken;
   broken.failing = 2;
