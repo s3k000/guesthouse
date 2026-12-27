@@ -35,6 +35,10 @@ static inline uint32_t wm_tex_mip(uint32_t v, uint32_t level)
 	return v >> level ? v >> level : 1;
 }
 
+// What wm_tex_bytes says of a texture that cannot be.
+#define WM_TEX_NONE	(~0ull)
+#define WM_TEX_MOST_SIDE	16384u
+
 struct wm_tex_shape {
 	uint32_t width, height;
 	uint32_t depth;		// of a volume, else 0
@@ -124,11 +128,22 @@ static inline uint64_t wm_tex_plane(const struct wm_tex_shape *s, uint32_t texel
 	return (slice + packed) * slices;
 }
 
+// Beyond these the arithmetic below would wrap, and the answer be too small.
+static inline bool wm_tex_possible(const struct wm_tex_shape *s)
+{
+	return s->width && s->width <= WM_TEX_MOST_SIDE && s->height && s->height <= WM_TEX_MOST_SIDE &&
+	       s->depth <= WM_TEX_MOST_SIDE && s->layers <= WM_TEX_MOST_SIDE &&
+	       (s->samples == 1 || s->samples == 2 || s->samples == 4 || s->samples == 8) &&
+	       s->block_bytes && s->block_bytes <= 16 && (s->block_edge == 1 || s->block_edge == 4);
+}
+
 // Metal's number. It compresses depth always, and colour unless a view with
 // another format is allowed (MTLTextureUsagePixelFormatView). Compressed is
 // never the smaller one, for a caller that does not want to depend on that.
 static inline uint64_t wm_tex_bytes(const struct wm_tex_shape *s, bool compressed)
 {
+	if (!wm_tex_possible(s))
+		return WM_TEX_NONE;
 	uint64_t bytes = wm_tex_plane(s, s->block_bytes, compressed);
 
 	return s->stencil ? wm_tex_up(bytes, WM_TEX_PAGE) + wm_tex_plane(s, 1, compressed) : bytes;

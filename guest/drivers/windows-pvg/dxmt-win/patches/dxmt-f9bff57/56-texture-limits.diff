@@ -1,0 +1,62 @@
+diff --git a/src/d3d12/d3d12_device.cpp b/src/d3d12/d3d12_device.cpp
+index 6a919b4..b4f468c 100644
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -1339,6 +1339,8 @@ public:
+           goto invalid;
+         }
+         auto size_and_align = GetMTLDevice().heapTextureSizeAndAlign(texture_info);
++        if (size_and_align.size == ~(uint64_t)0)
++          goto invalid;
+         resource_info.SizeInBytes = size_and_align.size;
+         resource_info.Alignment = size_and_align.align;
+         auto requested_alignment = desc->Alignment              ? desc->Alignment
+diff --git a/src/d3d12/d3d12_texture.cpp b/src/d3d12/d3d12_texture.cpp
+index 9bfcf2a..aa2af60 100644
+--- a/src/d3d12/d3d12_texture.cpp
++++ b/src/d3d12/d3d12_texture.cpp
+@@ -18,6 +18,7 @@
+
+ #include "d3d12_device.hpp"
+ #include "d3d12_pageable.hpp"
++#include "pvg_texture_limits.hpp"
+ #include "dxmt_format.hpp"
+ #include "com/com_pointer.hpp"
+
+@@ -33,6 +34,10 @@ PopulateWMTTextureInfo(MTLD3D12Device *dev, WMTTextureInfo &InfoOut, const D3D12
+
+   InfoOut.pixel_format = Format.PixelFormat;
+
++  if (!TextureInLimits(Desc.Dimension - D3D12_RESOURCE_DIMENSION_BUFFER, Desc.Width, Desc.Height, Desc.DepthOrArraySize,
++                       Desc.SampleDesc.Count))
++    return E_INVALIDARG;
++
+   if (Desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
+     switch (Format.PixelFormat) {
+     case WMTPixelFormatR32Uint:
+@@ -221,7 +226,8 @@ public:
+
+     if (pHeap) {
+       auto size_and_align = device_->GetMTLDevice().heapTextureSizeAndAlign(texture_info);
+-      if (size_and_align.size + HeapOffset > pHeap->GetDesc().SizeInBytes)
++      auto room = pHeap->GetDesc().SizeInBytes;
++      if (HeapOffset > room || size_and_align.size > room - HeapOffset)
+         return E_INVALIDARG;
+     }
+
+diff --git a/src/winemetal/winemetal.h b/src/winemetal/winemetal.h
+index 244c06c..651889c 100644
+--- a/src/winemetal/winemetal.h
++++ b/src/winemetal/winemetal.h
+@@ -2188,9 +2188,9 @@ STATIC_ASSERT(sizeof(WMTHeapInfo) == 24);
+ WINEMETAL_API obj_handle_t MTLDevice_newHeap(obj_handle_t device, const struct WMTHeapInfo *info);
+
+ struct WMTSizeAndAlign {
+-  // 32-bit is sufficient
+-  uint32_t size;
++  uint64_t size; // all ones: no such texture
+   uint32_t align;
++  uint32_t reserved;
+ };
+
+ WINEMETAL_API struct WMTSizeAndAlign
