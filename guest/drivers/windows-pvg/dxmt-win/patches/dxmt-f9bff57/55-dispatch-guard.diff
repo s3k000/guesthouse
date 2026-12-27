@@ -1,0 +1,326 @@
+diff --git a/src/d3d12/d3d12_command_allocator.cpp b/src/d3d12/d3d12_command_allocator.cpp
+index dfa9b4a..04aeb39 100644
+--- a/src/d3d12/d3d12_command_allocator.cpp
++++ b/src/d3d12/d3d12_command_allocator.cpp
+@@ -133,11 +133,31 @@ MTLD3D12CommandAllocatorImpl::QueryInterface(REFIID riid, void **ppvObject) {
+   return E_NOINTERFACE;
+ }
+
++// The 1st, 2nd, 4th, 8th ... of a process.
++void
++LogRefusedDispatch(uint32_t x, uint32_t y, uint32_t z, uint64_t shader, bool rays) {
++  static std::atomic<uint32_t> times = 0;
++  uint32_t n = ++times;
++  if (n & (n - 1))
++    return;
++  if (rays)
++    ERR("DispatchRays of ", x, " x ", y, " x ", z, " rays left out (", n, " so far)");
++  else
++    ERR("a dispatch of ", x, " x ", y, " x ", z, " groups left out, compute shader 0x", std::hex, shader, std::dec,
++        " (", n, " so far)");
++}
++
+ HRESULT STDMETHODCALLTYPE
+ MTLD3D12CommandAllocatorImpl::Reset() {
+   if (encoder_last)
+     return E_FAIL;
+
++  // The GPU is done with these lists: what it refused is known now.
++  for (auto &note : guard_notes_)
++    if (note.refused[0])
++      LogRefusedDispatch(note.refused[0], note.refused[1], note.refused[2], note.shader, note.rays);
++  guard_notes_.clear();
++
+   for (auto &encoder_list : encoder_lists_) {
+     EncoderData *next = encoder_list.next;
+     while (next) {
+diff --git a/src/d3d12/d3d12_command_allocator.hpp b/src/d3d12/d3d12_command_allocator.hpp
+index ea31c2f..0195e68 100644
+--- a/src/d3d12/d3d12_command_allocator.hpp
++++ b/src/d3d12/d3d12_command_allocator.hpp
+@@ -22,6 +22,7 @@
+ #include "d3d12_pageable.hpp"
+ #include "dxmt_command_clear.hpp"
+ #include "dxmt_ring_bump_allocator.hpp"
++#include "pvg_dispatch_guard.hpp"
+ #include <deque>
+
+ namespace dxmt {
+@@ -82,6 +83,8 @@ struct IndirectRenderCommandData {
+   };
+ };
+
++void LogRefusedDispatch(uint32_t x, uint32_t y, uint32_t z, uint64_t shader, bool rays);
++
+ class MTLD3D12CommandAllocatorImpl : public MTLD3D12Pageable<MTLD3D12CommandAllocator>
+ #ifdef DXMT_PVG
+     ,
+@@ -114,6 +117,8 @@ class MTLD3D12CommandAllocatorImpl : public MTLD3D12Pageable<MTLD3D12CommandAllo
+
+   small_vector<WMT::Reference<WMT::IndirectCommandBuffer>, 4> icb_;
+
++  std::vector<DispatchGuardNote> guard_notes_;
++
+   ClearUAV<MTLD3D12CommandAllocatorImpl> clear_uav_;
+   ClearRTV<MTLD3D12CommandAllocatorImpl> clear_rtv_;
+
+@@ -188,6 +193,11 @@ public:
+     return S_OK;
+   }
+
++  void
++  NoteGuard(const uint32_t *refused, uint64_t shader, bool rays) {
++    guard_notes_.push_back({refused, shader, rays});
++  }
++
+   void *
+   AllocateCPUHeap(size_t Length, size_t Alignment) {
+     assert(Length < kCPUHeapSize);
+diff --git a/src/d3d12/d3d12_command_list.cpp b/src/d3d12/d3d12_command_list.cpp
+index d086fc6..071a6f3 100644
+--- a/src/d3d12/d3d12_command_list.cpp
++++ b/src/d3d12/d3d12_command_list.cpp
+@@ -385,6 +385,7 @@ public:
+   void
+   ResetState(ID3D12PipelineState *pInitialPipelineState) {
+     positions_ = {};
++    guard_ = {};
+     pso_graphics_ = nullptr;
+     pso_compute_ = nullptr;
+     if (auto pso = static_cast<MTLD3D12PipelineState *>(pInitialPipelineState)) {
+@@ -1201,6 +1202,11 @@ public:
+
+   void STDMETHODCALLTYPE
+   Dispatch(UINT X, UINT Y, UINT Z) {
++    if (DispatchTooLarge(X, Y, Z)) {
++      LogRefusedDispatch(X, Y, Z, pso_compute_ ? pso_compute_->shader_id : 0, false);
++      return;
++    }
++    guard_ = {}; // it may write counts, with the barrier forgotten
+     if (!PreDispatch())
+       return;
+
+@@ -1614,12 +1620,14 @@ public:
+   };
+
+ #include "d3d12_command_list_dxr.inc"
++#include "d3d12_command_list_dispatch_guard.inc"
+
+   void STDMETHODCALLTYPE ResourceBarrier(UINT Count, const D3D12_RESOURCE_BARRIER *barriers) {
+     // TODO: in the initial implementation, we force synchronize everything and ignore barriers (which can be used as
+     // optimization hints later)
+     refit_barrier_ = true;
+     ray_sequence_ = false;
++    guard_ = {};
+     NotePassWrites(Count, barriers);
+   };
+
+@@ -2252,14 +2260,7 @@ public:
+     auto args = arg_buffer->buffer->current()->buffer();
+     UINT stride = sig->ByteStride;
+     if (sig->CommandType == D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH) {
+-      if (!PreDispatch())
+-        return;
+-      for (UINT i = 0; i < MaxCommandCount; i++) {
+-        auto &cmd = allocator_->EncodeComputeCommand<wmtcmd_compute_dispatch_indirect>();
+-        cmd.type = WMTComputeCommandDispatchIndirect;
+-        cmd.indirect_args_buffer = args;
+-        cmd.indirect_args_offset = ArgBufferOffset + (UINT64)i * stride;
+-      }
++      ExecuteIndirectDispatch(MaxCommandCount, stride, arg_buffer, ArgBufferOffset);
+       return;
+     }
+     WMTPrimitiveType primitive_type;
+@@ -2466,8 +2467,14 @@ public:
+                                 ? EncodeRootArgument(rootsig, dispatch ? rootarg_compute_staging_ : rootarg_graphics_staging_,
+                                                      MaxCommandCount, ray_args, sig->ByteStride)
+                                 : 0;
+-    auto [DrawPtr, DrawOffset] = allocator_->AllocateGPUHeap(sizeof(uint32_t) * sig->DrawWords * MaxCommandCount, 16);
+-    (void)DrawPtr;
++    // Behind the commands of a dispatch: the size the kernel refused.
++    size_t draw_words = size_t(sig->DrawWords) * MaxCommandCount;
++    auto [DrawPtr, DrawOffset] = allocator_->AllocateGPUHeap(sizeof(uint32_t) * (draw_words + (dispatch ? 3 : 0)), 16);
++    if (dispatch) {
++      auto refused = static_cast<uint32_t *>(DrawPtr) + draw_words;
++      memset(refused, 0, 3 * sizeof(uint32_t));
++      allocator_->NoteGuard(refused, pso_compute_ ? pso_compute_->shader_id : 0, rays);
++    }
+     uint32_t param_words = 8 + 4 * (uint32_t)sig->ExpandOps.size();
+     auto [ParamPtr, ParamOffset] = allocator_->AllocateGPUHeap(sizeof(uint32_t) * param_words, 16);
+     auto params = reinterpret_cast<uint32_t *>(ParamPtr);
+@@ -2478,7 +2485,7 @@ public:
+     params[4] = sig->DrawWords;
+     params[5] = root_words;
+     params[6] = (uint32_t)sig->ExpandOps.size();
+-    params[7] = rays;
++    params[7] = rays ? 1 : dispatch ? 2 : 0;
+     for (size_t k = 0; k < sig->ExpandOps.size(); k++) {
+       params[8 + 4 * k] = sig->ExpandOps[k].SrcWord;
+       params[9 + 4 * k] = sig->ExpandOps[k].DstWord;
+diff --git a/src/d3d12/d3d12_command_list_dispatch_guard.inc b/src/d3d12/d3d12_command_list_dispatch_guard.inc
+new file mode 100644
+index 0000000..6013442
+--- /dev/null
++++ b/src/d3d12/d3d12_command_list_dispatch_guard.inc
+@@ -0,0 +1,73 @@
++// Included inside the command list class: dispatches whose size the GPU
++// writes. Nothing on this machine ends a dispatch of some billion groups, so
++// the counts are checked on the GPU before Metal reads them.
++//
++// A barrier has to stand between the write of the counts and the dispatch, so
++// all dispatches up to the next barrier can share one check in front of the
++// first: one small dispatch and one wait in a window, however many there are.
++  struct {
++    ComputeEncoderData *pass = nullptr;
++    wmtcmd_compute_dispatch *check = nullptr;
++    DispatchGuardSlot *slots = nullptr;
++    obj_handle_t buffer = 0;
++    uint64_t offset = 0;
++    uint32_t used = 0;
++  } guard_;
++
++  // Where Metal finds the checked counts of `source`. False: leave it out.
++  // The application's compute state is bound again by the next PreDispatch.
++  bool
++  GuardDispatch(uint64_t source, obj_handle_t &buffer, uint64_t &offset) {
++    if (!guard_.pass || guard_.pass != allocator_->encoder_current || guard_.used == kDispatchGuardSlots) {
++      auto kernel = device_->GetDispatchGuardPipeline();
++      if (!kernel || !allocator_->ReserveGPUHeap(kDrawHeapBytes))
++        return false;
++      if (list_current_encoder_type_ != EncoderType::Compute)
++        StartCommandListPass<ComputeEncoderData>();
++      ray_sequence_ = false;
++      auto [slots, at] = allocator_->AllocateGPUHeap(sizeof(DispatchGuardSlot) * kDispatchGuardSlots, 16);
++      memset(slots, 0, sizeof(DispatchGuardSlot) * kDispatchGuardSlots);
++      auto &cmd_pso = allocator_->EncodeComputeCommand<wmtcmd_compute_setpso>();
++      cmd_pso.type = WMTComputeCommandSetPSO;
++      cmd_pso.pso = kernel;
++      cmd_pso.threadgroup_size = {1, 1, 1};
++      auto &cmd_slots = allocator_->EncodeComputeCommand<wmtcmd_compute_setbuffer>();
++      cmd_slots.type = WMTComputeCommandSetBuffer;
++      cmd_slots.buffer = allocator_->gpu_heap_buffer_;
++      cmd_slots.offset = at;
++      cmd_slots.index = 0;
++      auto &check = allocator_->EncodeComputeCommand<wmtcmd_compute_dispatch>();
++      check.type = WMTComputeCommandDispatch;
++      check.size = {0, 1, 1};
++      dirty_state_.set(DirtyState::ComputeRootArguments, DirtyState::ComputeRootSignature,
++                       DirtyState::ComputePipelineState);
++      guard_ = {static_cast<ComputeEncoderData *>(allocator_->encoder_current), &check,
++                static_cast<DispatchGuardSlot *>(slots), allocator_->gpu_heap_buffer_, at, 0};
++    }
++    auto &slot = guard_.slots[guard_.used];
++    slot.source = source;
++    allocator_->NoteGuard(slot.refused, pso_compute_->shader_id, false);
++    buffer = guard_.buffer;
++    offset = guard_.offset + guard_.used * sizeof(DispatchGuardSlot) + offsetof(DispatchGuardSlot, groups);
++    guard_.check->size.width = ++guard_.used;
++    return true;
++  }
++
++  // ExecuteIndirect of plain dispatches.
++  void
++  ExecuteIndirectDispatch(UINT MaxCommandCount, UINT Stride, MTLD3D12Resource *arg_buffer, UINT64 ArgBufferOffset) {
++    auto address = arg_buffer->buffer->current()->gpuAddress();
++    uint64_t length = arg_buffer->buffer->length();
++    for (UINT i = 0; i < MaxCommandCount && pso_compute_; i++) {
++      uint64_t offset = ArgBufferOffset + uint64_t(i) * Stride, at;
++      obj_handle_t buffer;
++      if ((offset & 3) || length < 12 || offset > length - 12)
++        return;
++      if (!GuardDispatch(address + offset, buffer, at) || !PreDispatch())
++        return;
++      auto &cmd = allocator_->EncodeComputeCommand<wmtcmd_compute_dispatch_indirect>();
++      cmd.type = WMTComputeCommandDispatchIndirect;
++      cmd.indirect_args_buffer = buffer;
++      cmd.indirect_args_offset = at;
++    }
++  }
+diff --git a/src/d3d12/d3d12_command_list_dxr.inc b/src/d3d12/d3d12_command_list_dxr.inc
+index b0521b6..9309ed9 100644
+--- a/src/d3d12/d3d12_command_list_dxr.inc
++++ b/src/d3d12/d3d12_command_list_dxr.inc
+@@ -142,6 +142,8 @@
+         desc->Height > (1u << 30) || desc->Depth > (1u << 30) ||
+         uint64_t(desc->Width) * desc->Height > (1u << 30) ||
+         uint64_t(desc->Width) * desc->Height * desc->Depth > (1u << 30)) {
++      if (desc && uint64_t(desc->Width) * desc->Height > (1u << 30) / std::max(desc->Depth, 1u))
++        LogRefusedDispatch(desc->Width, desc->Height, desc->Depth, 0, true);
+       cmdlist_valid_ = false;
+       return;
+     }
+diff --git a/src/d3d12/d3d12_device.cpp b/src/d3d12/d3d12_device.cpp
+index b8aa25e..6a919b4 100644
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -56,6 +56,8 @@ class MTLD3D12DeviceImpl : public MTLD3D12Object<ComObject<MTLD3D12Device>> {
+   WMT::Reference<WMT::Buffer> lock_table_;
+   WMT::Reference<WMT::ComputePipelineState> indirect_expand_;
+   bool indirect_expand_tried_ = false;
++  WMT::Reference<WMT::ComputePipelineState> dispatch_guard_;
++  bool dispatch_guard_tried_ = false;
+   std::map<std::string, WMT::Reference<WMT::ComputePipelineState>> helper_kernels_;
+   uint64_t lock_table_address_ = 0;
+   WMTMetalVersion metal_version_ = WMTMetal310;
+@@ -155,6 +157,21 @@ public:
+     return indirect_expand_;
+   }
+
++  WMT::ComputePipelineState
++  GetDispatchGuardPipeline() {
++    std::unique_lock<dxmt::mutex> lock(residency_lock_);
++    if (!dispatch_guard_tried_) {
++      dispatch_guard_tried_ = true;
++      WMT::Reference<WMT::Error> error;
++      auto function = command_library.getLibrary().newFunction("dxmt_dispatch_guard");
++      if (function)
++        dispatch_guard_ = GetMTLDevice().newComputePipelineState(function, error);
++      if (!dispatch_guard_)
++        ERR("ExecuteIndirect: no dxmt_dispatch_guard pipeline, dispatches are left out");
++    }
++    return dispatch_guard_;
++  }
++
+   WMT::Device
+   GetMTLDevice() {
+     return adapter_->GetMTLDevice();
+diff --git a/src/d3d12/d3d12_device.hpp b/src/d3d12/d3d12_device.hpp
+index b2c7fba..afcf9d8 100644
+--- a/src/d3d12/d3d12_device.hpp
++++ b/src/d3d12/d3d12_device.hpp
+@@ -246,6 +246,7 @@ class MTLD3D12ComputePipelineState : public MTLD3D12PipelineState {
+ public:
+   WMT::Reference<WMT::ComputePipelineState> pso;
+   WMTSize threadgroup_size;
++  uint64_t shader_id = 0; // as the driver's log names it, 0 for rays
+
+   virtual void AddRefPrivate() = 0;
+   virtual void ReleasePrivate() = 0;
+@@ -293,6 +294,7 @@ public:
+   // Our ExecuteIndirect expansion kernel (helpers/dxmt_indirect_expand.ll),
+   // made on first use; null if this build lacks it.
+   virtual WMT::ComputePipelineState GetIndirectExpandPipeline() = 0;
++  virtual WMT::ComputePipelineState GetDispatchGuardPipeline() = 0; // helpers/dxmt_dispatch_guard.ll
+
+   // One of our helper kernels by name (winemetal's helper libraries, e.g.
+   // helpers/ruxn_indirect_routes.metal), made on first use; null if this
+diff --git a/src/d3d12/d3d12_pipeline_compute.cpp b/src/d3d12/d3d12_pipeline_compute.cpp
+index 24c3f19..4a90f82 100644
+--- a/src/d3d12/d3d12_pipeline_compute.cpp
++++ b/src/d3d12/d3d12_pipeline_compute.cpp
+@@ -22,6 +22,7 @@
+ #include "d3d12_pageable.hpp"
+ #include "d3d12_pipeline.hpp"
+ #include "log/log.hpp"
++#include "pvg_dispatch_guard.hpp"
+
+ namespace dxmt {
+
+@@ -59,6 +60,7 @@ public:
+     if (HRESULT hr = InitializeShader(pDesc->CS, &shader_cs, &ref_cs); FAILED(hr))
+       return hr;
+
++    shader_id = ShaderProgramId(pDesc->CS.pShaderBytecode, pDesc->CS.BytecodeLength);
+     threadgroup_size = {ref_cs.ThreadgroupSize[0], ref_cs.ThreadgroupSize[1], ref_cs.ThreadgroupSize[2]};
+
+     SM50ShaderBitcode cs_bitcode;

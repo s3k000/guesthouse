@@ -6,6 +6,9 @@
 ; zeros for a command at or past the count buffer's count (a draw of no
 ; instances, a dispatch of no groups), and copies the command's root
 ; constants and root descriptors into its own copy of the root arguments.
+; A dispatch or rays over the limits of dxmt_dispatch_guard.ll run nothing.
+; Three words behind the last command's arguments then hold the size refused,
+; for the log.
 ; Our own helper (not one of DXMT's), written as AIR so air2metallib builds
 ; it with no Metal compiler; the D3D12 command list encodes the draws.
 ;
@@ -17,7 +20,8 @@
 ;   4 draw_words    4 (draw), 5 (indexed draw) or 3 (dispatch)
 ;   5 root_words    words per copy of the root arguments
 ;   6 op_count      root-argument copies below
-;   7 rays          DispatchRays width, height, depth to 16x4x1 threadgroups
+;   7 mode          0 draw, 1 rays: DispatchRays width, height, depth to
+;                   16x4x1 threadgroups, 2 dispatch
 ;   8 + 4k          op k: source word in the command, destination word in
 ;                   the root arguments, word count
 source_filename = "ruxn_helpers"
@@ -59,8 +63,10 @@ have_count:
   %rec_src = add i32 %rec, %draw_src
   %ray_p = getelementptr inbounds i32, i32 addrspace(1)* %params, i64 7
   %mode = load i32, i32 addrspace(1)* %ray_p, align 4
-  %rays = icmp ne i32 %mode, 0
-  br i1 %rays, label %dimensions, label %checked
+  %rays = icmp eq i32 %mode, 1
+  %sized = icmp ne i32 %mode, 0
+  %look = and i1 %sized, %active
+  br i1 %look, label %dimensions, label %checked
 
 dimensions:
   %r64 = zext i32 %rec_src to i64
@@ -77,13 +83,38 @@ dimensions:
   %xyz = mul i64 %xy, %z64
   %plane_ok = icmp ule i64 %xy, 1073741824
   %size_ok = icmp ule i64 %xyz, 1073741824
-  %not_empty = icmp ne i64 %xyz, 0
-  %max_ok = and i1 %plane_ok, %size_ok
+  %rays_ok = and i1 %plane_ok, %size_ok
+  %x_ok = icmp ult i32 %x, 65536
+  %y_ok = icmp ult i32 %y, 65536
+  %z_ok = icmp ult i32 %z, 65536
+  %all_ok = icmp ule i64 %xyz, 16777216
+  %xy_ok = and i1 %x_ok, %y_ok
+  %sides_ok = and i1 %xy_ok, %z_ok
+  %groups_ok = and i1 %sides_ok, %all_ok
+  %max_ok = select i1 %rays, i1 %rays_ok, i1 %groups_ok
+  %has_x = icmp ne i32 %x, 0
+  %has_y = icmp ne i32 %y, 0
+  %has_z = icmp ne i32 %z, 0
+  %has_xy = and i1 %has_x, %has_y
+  %not_empty = and i1 %has_xy, %has_z
   %limit = and i1 %max_ok, %not_empty
+  %too_large = xor i1 %max_ok, true
+  %refused = and i1 %too_large, %not_empty
+  br i1 %refused, label %note, label %checked
+
+note:
+  %all_words = mul i32 %max, %draw_words
+  %note64 = zext i32 %all_words to i64
+  %note_x = getelementptr inbounds i32, i32 addrspace(1)* %draws, i64 %note64
+  %note_y = getelementptr inbounds i32, i32 addrspace(1)* %note_x, i64 1
+  %note_z = getelementptr inbounds i32, i32 addrspace(1)* %note_x, i64 2
+  store i32 %x, i32 addrspace(1)* %note_x, align 4
+  store i32 %y, i32 addrspace(1)* %note_y, align 4
+  store i32 %z, i32 addrspace(1)* %note_z, align 4
   br label %checked
 
 checked:
-  %ok = phi i1 [ true, %have_count ], [ %limit, %dimensions ]
+  %ok = phi i1 [ true, %have_count ], [ %limit, %dimensions ], [ false, %note ]
   %valid = and i1 %ok, %active
   br label %draw_head
 
