@@ -6,6 +6,9 @@
 
 enum rt_kernel { RT_PREPARE, RT_REPACK, RT_SIZE, RT_CAPTURE, RT_COPY, RT_EXPORT, RT_CAPTURE_BATCH, RT_COUNT };
 
+// Between cb->cb_lock and winemetal's lock.
+static SRWLOCK rt_encoding = SRWLOCK_INIT;
+
 static uint32_t pipeline(enum rt_kernel kernel)
 {
 	static const char *names[] = {"ruxn_rt_prepare", "ruxn_rt_repack", "ruxn_rt_size",
@@ -379,7 +382,11 @@ const struct pvg_rt_command *wm_rt_encode(struct wm_kosm_enc *e, const struct pv
 	struct wm_kosm_cb *cb = e->cb;
 	bool ok = false;
 
-	EnterCriticalSection(&lock);
+	// Structures looked up here are used further down, after waits for the
+	// Mac that let winemetal's lock go. Only another build or copy could
+	// replace them, as their buffers are held by the command buffer.
+	AcquireSRWLockExclusive(&rt_encoding);
+	wm_kosm_lock();
 	if (!wm_rt_caps())
 		goto done;
 	// AS work has its own stage. The helper expands it to include the
@@ -421,6 +428,7 @@ const struct pvg_rt_command *wm_rt_encode(struct wm_kosm_enc *e, const struct pv
 	}
 done:
 	LeaveCriticalSection(&lock);
+	ReleaseSRWLockExclusive(&rt_encoding);
 	if (!ok)
 		wm_kosm_fail_cb(cb, "invalid or unsupported RT v2 operation");
 	return cmd;

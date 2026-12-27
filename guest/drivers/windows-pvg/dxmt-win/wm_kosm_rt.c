@@ -243,7 +243,7 @@ WINEMETAL_API bool RuxnKosmQueryAs2(const struct pvg_rt_inputs *in, struct pvg_r
 	if (!out)
 		return false;
 	memset(out, 0, sizeof(*out));
-	EnterCriticalSection(&lock);
+	wm_kosm_lock();
 	bool ok = wm_rt_query(in, &plan, sizes) && wm_rt_sizes(&plan, sizes, out);
 	LeaveCriticalSection(&lock);
 	return ok;
@@ -525,10 +525,15 @@ static bool create_storage(struct wm_rt_storage *s, bool retry)
 		// Even a budget failure reserves an empty id on the helper.
 		uint64_t last = wm_kosm_last_commit();
 		wm_kosm_defer_id_destroy(r.id, last);
-		if (ok && retry && (status == KOSM_ERR_LIMIT || status == KOSM_ERR_NO_MEMORY) &&
-		    wm_kosm_wait_queue(last, 10000)) {
-			wm_kosm_reap();
-			return create_storage(s, false);
+		if (ok && retry && (status == KOSM_ERR_LIMIT || status == KOSM_ERR_NO_MEMORY)) {
+			unsigned held = wm_kosm_let_go();
+			bool done = wm_kosm_wait_queue(last, 10000);
+
+			wm_kosm_take_again(held);
+			if (done) {
+				wm_kosm_reap();
+				return create_storage(s, false);
+			}
 		}
 		return false;
 	}
