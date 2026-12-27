@@ -369,11 +369,25 @@ static bool pass(void)
 	return busy;
 }
 
+// What wakes the real one: something to read, or work that is done.
+static bool woken(void)
+{
+	bool asked = false;
+
+	pthread_mutex_lock(&region_lock);
+	for (unsigned i = 1; i < REGIONS && !mac_forgets; i++)
+		asked |= regions[i].asked;
+	pthread_mutex_unlock(&region_lock);
+	return asked || __atomic_load_n(&hdr->ring_head, __ATOMIC_ACQUIRE) != hdr->ring_tail ||
+	       (work_count && work[work_first].ready <= GetTickCount64());
+}
+
 static void *helper(void *unused)
 {
 	while (!mac_hangs) {
 		// As the real one: asleep only while it sleeps, not while it works on.
-		__atomic_store_n(&page->helper_sleeping, 0, __ATOMIC_RELEASE);
+		if (woken())
+			__atomic_store_n(&page->helper_sleeping, 0, __ATOMIC_RELEASE);
 		bool busy = pass();
 
 		__atomic_store_n(&page->helper_sleeping, !busy, __ATOMIC_RELEASE);
