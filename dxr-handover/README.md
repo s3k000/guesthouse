@@ -66,7 +66,7 @@ The table explains 96 % of the measured time. Path A has no such table.
 3. **Pauses at new places.** A cure for path B has open faults and has never run on a GPU: `nick-rt-parts.md`
 4. **Two GPU hangs without a proven cause.** WickedEngine on path A left work on the GPU that never ended, perhaps from the wrong texture sizes that branch 1 cures. It hasn't run there since. On path B real function calls in ray tracing shaders did it, so they are off.
 5. **Texture sizes on an M1 to M5.** Measured on the M6 only, they may be too small elsewhere. `tests/tex_sizes.m` on the first branch tells in seconds, without a VM.
-6. **Linux.** KWin lost its graphics twice with an older path B driver, one cause isn't known. Linux uses the same Mesa, so repeat that before 3 goes in.
+6. **Linux.** Verified on Fedora (`nick-linux-comparison.md`): a balanced 3-driver KWin comparison proved the KWin context loss is pre-existing on released `0.1.27` and untouched `d388e9df` at the same rate (~1 per 10–13 min, identical 4 s multi-queue freeze and `AGX: Channel error 2`), not a regression of `272e475a`. On `272e475a`, all Linux Vulkan ray tracing and feature suites pass (0 refused pipelines, 0 context losses), and Bright Memory: Infinite RTX Benchmark completes 2 full passes via Steam + FEX + Proton Experimental at 14 FPS (937 and 975 frames, 0 refused pipelines, `recoveryCount` `9 -> 9`). The underlying pre-existing KWin/AGX timeout remains open separately.
 7. **Breadth.** One game, one Mac, no 32-bit game.
 
 Switches, faults and next steps of each path: `nick-path-A.md`, `nick-path-B.md`.

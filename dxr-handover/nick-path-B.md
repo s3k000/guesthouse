@@ -3,7 +3,7 @@ State: 27 December 2026. On the fork github.com/s3k000/mesa, no pull request yet
 
 **In one line:** Bright Memory: Infinite Ray Tracing Benchmark runs through with ray tracing. It went from 5 to 13 or 14 frames a second, and the first start no longer takes over 13 minutes to the menu. **Now we know where the 72 ms of a frame go:** a third are the rays, over a quarter are point light shadows with a geometry shader.
 
-**Take `win-dxr-rt-next` with `KK_KOSM_RT_SPLIT=3`.** More on single parts: `nick-frame-time.md`, `nick-pass-cuts.md`, `nick-rt-parts.md`, `nick-geometry-mesh.md`, `nick-mac-helper.md`.
+**Take `win-dxr-rt-next` with `KK_KOSM_RT_SPLIT=3`.** More on single parts: `nick-frame-time.md`, `nick-pass-cuts.md`, `nick-rt-parts.md`, `nick-geometry-mesh.md`, `nick-mac-helper.md`, `nick-linux-comparison.md`.
 
 ## Branches in Mesa, in the order they build on each other
 All start at `d388e9df` (`pvg-air`). `win-dxr-rt-next` contains all rows above it.
@@ -84,7 +84,7 @@ Second pass with `win-dxr-rt-next` and value 3, mean of 394 frames. How it was m
 | 25 to 35 s before each new place, first start | six new small kernels with 100 to 200 hit shaders each | `win-dxr-rt-parts`, estimate 1 to 8 s a place. First the open findings in `nick-rt-parts.md` |
 | With value 4 a launch can be left out | the driver expects a shader from what the CPU can see of the table, and it does not see everything | the next section |
 | Memory | small kernels are kept until the device goes | a limit, once a second game shows what is needed |
-| Linux guest | the desktop's compositor lost its GPU twice in a long run with `win-dxr-vkd3d-mesa`. Not explained; it may be the Mac side's queue waits | a long comparison with the old driver before any of this goes to Linux |
+| Linux guest | 3-driver KWin comparison proved KWin context loss is pre-existing on released `0.1.27` and untouched `d388e9df` at the same rate (~1 per 10–13 min), not a regression of `272e475a`; all Linux Vulkan RT/feature suites pass on `272e475a`, and Bright Memory: Infinite RTX Benchmark completes 2 full passes via Steam + FEX + Proton Experimental at 14 FPS (937/975 frames, 0 refused pipelines, `recoveryCount` `9 -> 9`) | see `nick-linux-comparison.md`; pre-existing KWin/AGX 4 s multi-queue timeout remains open separately |
 
 ## The rule (value 4): what is missing before it can be the default
 **What it does:** the driver reads which shader a launch is for, puts that kernel in its place and does not wait. The GPU checks it. If the driver was wrong and the right kernel was not offered beside, the launch is left out, and an effect is missing for some frames. The log says "was left out", and from then on the driver asks before each launch of that pipeline.
