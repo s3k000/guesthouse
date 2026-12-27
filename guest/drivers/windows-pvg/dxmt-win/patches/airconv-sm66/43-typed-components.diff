@@ -1,0 +1,99 @@
+diff --git a/src/airconv/nt/dxil_converter_base.cpp b/src/airconv/nt/dxil_converter_base.cpp
+index 5feb413..db8c7e0 100644
+--- a/src/airconv/nt/dxil_converter_base.cpp
++++ b/src/airconv/nt/dxil_converter_base.cpp
+@@ -773,8 +773,26 @@ Converter::BitcastIfNeeded(Value *Value, Type *Type) {
+     return Value;
+   return ir.CreateBitCast(Value, Type);
+ }
+
++// A min-precision resource can have half or short samples even when its
++// DXIL operation uses full-width components. Convert before assembling
++// ResRet or a write vector. Bitcasts cannot change the component width.
++static Value *
++typedComponents(IRBuilder<> &ir, Value *V, Type *Element, Texture::SampleType Sample) {
++  auto *Src = V->getType();
++  if (Src->getScalarType() == Element)
++    return V;
++  Type *Dst = Element;
++  if (auto *Vec = dyn_cast<FixedVectorType>(Src))
++    Dst = FixedVectorType::get(Element, Vec->getNumElements());
++  if (Src->isFPOrFPVectorTy() && Dst->isFPOrFPVectorTy())
++    return ir.CreateFPCast(V, Dst);
++  if (Src->isIntOrIntVectorTy() && Dst->isIntOrIntVectorTy())
++    return ir.CreateIntCast(V, Dst, Sample == Texture::sample_short || Sample == Texture::sample_int);
++  return ir.CreateBitCast(V, Dst);
++}
++
+ Value *
+ Converter::BuildResRet(const CallInst &Call, Value *VecOrScalar, Value *Residency) {
+   auto *TyStruct = cast<StructType>(MapType(Call.getType()));
+   Type *Element = TyStruct->getElementType(0);
+@@ -1355,9 +1373,9 @@ Converter::EmitBufferStore(CallInst &Call) {
+         continue;
+       auto component = Get(Call.getArgOperand(4 + i));
+       if (!component)
+         return component.takeError();
+-      Value = ir.CreateInsertElement(Value, BitcastIfNeeded(*component, TyElement), (uint64_t)i);
++      Value = ir.CreateInsertElement(Value, typedComponents(ir, *component, TyElement, Texture->SampleType), (uint64_t)i);
+     }
+     auto *Address = *Index;
+     auto *OOB = ir.CreateICmpUGE(Address, ir.CreateTrunc(ir.CreateLShr(Texture->Metadata, 32uLL), air.getIntTy()));
+     Address = ir.CreateAdd(Address, ir.CreateTrunc(Texture->Metadata, air.getIntTy()));
+@@ -1424,8 +1442,9 @@ Converter::EmitBufferLoad(CallInst &Call) {
+         MakeTexture(*Texture), Texture->ResourceHandle,
+         ir.CreateSelect(OOB, llvm::ConstantInt::getAllOnesValue(Address->getType()), Address), nullptr, nullptr,
+         air.getInt(0), Coherent
+     );
++    Value = typedComponents(ir, Value, MapType(Call.getType())->getStructElementType(0), Texture->SampleType);
+     return BuildResRet(Call, Value, Residency);
+   }
+
+   auto Buffer = GetBufferDescriptor(*Handle);
+@@ -1495,9 +1514,9 @@ Converter::EmitTextureStore(CallInst &Call) {
+       continue;
+     auto Component = Get(Call.getArgOperand(5 + i));
+     if (!Component)
+       return Component.takeError();
+-    Value = ir.CreateInsertElement(Value, BitcastIfNeeded(*Component, TyElement), (uint64_t)i);
++    Value = ir.CreateInsertElement(Value, typedComponents(ir, *Component, TyElement, Texture.sample_type), (uint64_t)i);
+   }
+
+   bool Coherent = Descriptor->GlobalCoherent && SupportsMemoryCoherency();
+   air.CreateWrite(Texture, Descriptor->ResourceHandle, Position, Slice, nullptr, air.getInt(0), Value, Coherent);
+@@ -1541,8 +1560,9 @@ Converter::EmitTextureLoad(CallInst &Call) {
+   if (Descriptor->RasterOrdered && Descriptor->MemoryAccess == llvm::air::Texture::acesss_readwrite)
+     air.CreateTextureFence(Texture, Descriptor->ResourceHandle);
+   auto [Value, Residency] =
+       air.CreateRead(Texture, Descriptor->ResourceHandle, Position, Slice, SampleIndex, Level, Coherent);
++  Value = typedComponents(ir, Value, MapType(Call.getType())->getStructElementType(0), Texture.sample_type);
+   return BuildResRet(Call, Value, Residency);
+ }
+
+ llvm::Expected<llvm::Value *>
+@@ -2247,11 +2267,9 @@ Converter::EmitSample(const CallInst &Call, uint32_t OpId) {
+         air.CreateSample(Texture, TextureDescriptor->ResourceHandle, Sampler, Coord, Array, Offset);
+   }
+   if (!Value)
+     return unsupported("dxil: sampling operation failed");
+-  // Metal depth texture must use float type, resolve potential type mismatch here
+-  if (Call.getType()->getStructElementType(0)->isHalfTy())
+-    Value = air.CreateConvertToHalf(Value);
++  Value = typedComponents(ir, Value, MapType(Call.getType())->getStructElementType(0), Texture.sample_type);
+   return BuildResRet(Call, Value, Residency);
+ }
+
+ llvm::Expected<llvm::Value *>
+@@ -2343,11 +2361,9 @@ Converter::EmitGather(const CallInst &Call, uint32_t OpId) {
+         air.CreateGather(Texture, TextureDescriptor->ResourceHandle, Sampler, Coord, Array, Offset, *Component);
+   }
+   if (!Value)
+     return unsupported("dxil: gather operation failed");
+-  // Metal depth texture must use float type, resolve potential type mismatch here
+-  if (Call.getType()->getStructElementType(0)->isHalfTy())
+-    Value = air.CreateConvertToHalf(Value);
++  Value = typedComponents(ir, Value, MapType(Call.getType())->getStructElementType(0), Texture.sample_type);
+   return BuildResRet(Call, Value, Residency);
+ }
+
+ llvm::Expected<llvm::Value *>

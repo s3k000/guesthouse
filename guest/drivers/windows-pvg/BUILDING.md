@@ -354,6 +354,14 @@ rasterizer through the same check. On Windows 11 build 26100 that one doesn't
 pass: it leaves out triangles smaller than a pixel behind a geometry shader and
 doesn't keep the order of ordered views everywhere.
 
+## Check minimum-precision DXIL resource accesses
+
+After building native airconv, compile six typed-buffer shaders and
+disassemble the AIR. The checks cover floating-point, signed and unsigned
+integer conversions and native half precision.
+
+    python3 dxmt-win/tests/check-typed.py ROOT OUT
+
 ## Check pixel shader memory writes under MSAA
 
 With a native airconv build, check the DXIL conversion on the CPU.
