@@ -73,6 +73,8 @@ declare void @mock_write({T}, i32, i32, i32, i32)
 declare i32 @mock_add({T}, i32, i32, i32, i32)
 declare i32 @mock_cas({T}, i32, i32, i32, i32, i32)
 declare void @mock_max64({T}, i32, i32, i32, i64)
+declare i64 @mock_read64({T}, i32, i32, i32)
+declare void @mock_write64({T}, i32, i32, i32, i64)
 ''' + call('i32', 'get_global_id.i32', 'i32 %i', '  %r = call i32 @mock_id(i32 %i)\n  ret i32 %r\n') + ''.join(
     call('i32', f'get_{what}_texture_3d', f'{T} %t, i32 %level', f'  %r = call i32 @mock_size({T} %t, i32 {i})\n  ret i32 %r\n')
     for i, what in enumerate(('width', 'height', 'depth'))) + call(
@@ -109,6 +111,22 @@ declare void @mock_max64({T}, i32, i32, i32, i64)
   %v = extractelement <4 x i64> %c, i32 0
   call void @mock_max64({XYZ}, i64 %v)
   ret void
+''') + call(
+    '{ <4 x i64>, i8 }', 'read_texture_3d.device_coherent.u.v4i64', f'{T} %t, <3 x i32> %p, i32 %level, i32 %access', AT + f'''
+  %r = call i64 @mock_read64({XYZ})
+  %c = insertelement <4 x i64> zeroinitializer, i64 %r, i32 0
+  %s = insertvalue {{ <4 x i64>, i8 }} zeroinitializer, <4 x i64> %c, 0
+  ret {{ <4 x i64>, i8 }} %s
+''') + call(
+    'void', 'write_texture_3d.device_coherent.u.v4i64', f'{T} %t, <3 x i32> %p, <4 x i64> %c, i32 %level, i32 %access', AT + f'''
+  %v = extractelement <4 x i64> %c, i32 0
+  call void @mock_write64({XYZ}, i64 %v)
+  ret void
+''') + call('void', 'atomic.fence', 'i32 %a, i32 %b, i32 %c', '  ret void\n') + call(
+    'i1', 'simd_all', 'i1 %a', '  ret i1 %a\n') + call(
+    'i32', 'atomic.global.xchg.i32', 'i32* %p, i32 %v, i32 %a, i32 %b, i1 %c', '''  %r = load i32, i32* %p
+  store i32 %v, i32* %p
+  ret i32 %r
 ''')
 
 def dxil(name, rts, declares, body, resources):
@@ -153,7 +171,7 @@ define void @main() {{
 HANDLES = '''  %u = call %dx.types.Handle @dx.op.createHandle(i32 57, i8 {0}, i32 0, i32 0, i1 false)
   %b = call %dx.types.Handle @dx.op.createHandle(i32 57, i8 1, i32 {1}, i32 {1}, i1 false)
 '''
-LOAD = '''  %r = call %dx.types.ResRet.i32 @dx.op.textureLoad.i32(i32 66, %dx.types.Handle %u, i32 {0}, i32 %x, i32 %y, i32 %z, i32 {0}, i32 {0}, i32 {0})
+LOAD = '''  %r = call %dx.types.ResRet.i32 @dx.op.textureLoad.i32(i32 66, %dx.types.Handle %u, i32 {0}, i32 %x, i32 %y, i32 %z, i32 {0}, i32 {0}, i32 {1})
   %v = extractvalue %dx.types.ResRet.i32 %r, 0
 '''
 def uavs(component):
@@ -167,7 +185,7 @@ def uavs(component):
 dxil('dxil_uav', 'uav.rts', '''declare void @dx.op.textureStore.i32(i32, %dx.types.Handle, i32, i32, i32, i32, i32, i32, i32, i8)
 declare i32 @dx.op.atomicBinOp.i32(i32, %dx.types.Handle, i32, i32, i32, i32, i32)
 declare i32 @dx.op.atomicCompareExchange.i32(i32, %dx.types.Handle, i32, i32, i32, i32, i32)''',
-     HANDLES.format(1, 1) + LOAD.format('undef') + '''  %s = add i32 %v, 1000
+     HANDLES.format(1, 1) + LOAD.format('undef', 'undef') + '''  %s = add i32 %v, 1000
   call void @dx.op.textureStore.i32(i32 67, %dx.types.Handle %u, i32 %x, i32 %y, i32 %z, i32 %s, i32 %s, i32 %s, i32 %s, i8 15)
   %a = call i32 @dx.op.atomicBinOp.i32(i32 78, %dx.types.Handle %u, i32 0, i32 %x, i32 %y, i32 %z, i32 7)
   %e = add i32 %a, 7
@@ -177,8 +195,16 @@ dxil('dxil_uav64', 'uav.rts', 'declare i64 @dx.op.atomicBinOp.i64(i32, %dx.types
   %a = add i32 0, 0
   %c = add i32 0, 0
   %m = call i64 @dx.op.atomicBinOp.i64(i32 78, %dx.types.Handle %u, i32 7, i32 %x, i32 %y, i32 %z, i64 77)''', uavs(5))
+# The same with the old value used, which goes through a table of locks.
+dxil('dxil_lock64', 'uav.rts', 'declare i64 @dx.op.atomicBinOp.i64(i32, %dx.types.Handle, i32, i32, i32, i32, i64)',
+     HANDLES.format(1, 1) + '''  %m = call i64 @dx.op.atomicBinOp.i64(i32 78, %dx.types.Handle %u, i32 0, i32 %x, i32 %y, i32 %z, i64 77)
+  %v = trunc i64 %m to i32
+  %a = add i32 0, 0
+  %c = add i32 0, 0''', uavs(5))
+# A read one slice further on. No HLSL gives a UAV an offset, but DXIL can.
+dxil('dxil_offset', 'uav.rts', '', HANDLES.format(1, 1) + LOAD.format('undef', '1') + '  %a = add i32 0, 0\n  %c = add i32 0, 0', uavs(5))
 # A shader resource view has another second word and always shows the whole volume.
-dxil('dxil_srv', 'srv.rts', '', HANDLES.format(0, 0) + LOAD.format('0') + '  %a = add i32 0, 0\n  %c = add i32 0, 0',
+dxil('dxil_srv', 'srv.rts', '', HANDLES.format(0, 0) + LOAD.format('0', '0') + '  %a = add i32 0, 0\n  %c = add i32 0, 0',
      '''!2 = !{!3, !4, null, null}
 !3 = !{!6}
 !4 = !{!7}
@@ -235,6 +261,6 @@ subprocess.run([os.environ.get('HOST_CXX', '/usr/bin/clang++'), '-std=c++20', '-
                 '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                 *('-I%s' % d for d in (out, here.parent, src / 'winemetal', dxmt / 'include',
                                        dxmt / 'include/native/windows', tools / 'airconv-mac/directx')),
-                here / 'volume_view_test.cpp', *(out / (n + '.ll') for n in ('dxil_uav', 'dxil_uav64', 'dxil_srv', 'dxbc_uav')),
+                here / 'volume_view_test.cpp', *(out / (n + '.ll') for n in ('dxil_uav', 'dxil_uav64', 'dxil_lock64', 'dxil_offset', 'dxil_srv', 'dxbc_uav')),
                 '-o', out / 'volumes'], check=True)
 sys.exit(subprocess.run([(out / 'volumes').resolve()], timeout=60).returncode)

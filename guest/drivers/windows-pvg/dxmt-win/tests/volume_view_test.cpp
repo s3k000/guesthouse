@@ -32,6 +32,13 @@ struct Volume {
 };
 
 static uint32_t thread[3];
+
+// An atomic outside the volume's depth: what Metal does then is not written
+// down, so none may come. Its sides are the program's own affair.
+static uint64_t *atomic_at(Volume *v, uint32_t x, uint32_t y, uint32_t z) {
+  wrong += z >= v->depth;
+  return v->at(x, y, z);
+}
 extern "C" {
 uint32_t mock_id(uint32_t i) { return thread[i]; }
 uint32_t mock_size(Volume *v, uint32_t side) { return !v ? 0 : side == 0 ? v->width : side == 1 ? v->height : v->depth; }
@@ -44,25 +51,33 @@ void mock_write(Volume *v, uint32_t x, uint32_t y, uint32_t z, uint32_t c) {
     *t = c;
 }
 uint32_t mock_add(Volume *v, uint32_t x, uint32_t y, uint32_t z, uint32_t c) {
-  auto *t = v->at(x, y, z);
+  auto *t = atomic_at(v, x, y, z);
   uint32_t old = t ? *t : 0;
   if (t)
     *t = old + c;
   return old;
 }
 uint32_t mock_cas(Volume *v, uint32_t x, uint32_t y, uint32_t z, uint32_t want, uint32_t c) {
-  auto *t = v->at(x, y, z);
+  auto *t = atomic_at(v, x, y, z);
   uint32_t old = t ? *t : 0;
   if (t && old == want)
     *t = c;
   return old;
 }
 void mock_max64(Volume *v, uint32_t x, uint32_t y, uint32_t z, uint64_t c) {
-  if (auto *t = v->at(x, y, z))
+  if (auto *t = atomic_at(v, x, y, z))
     *t = std::max(*t, c);
 }
+uint64_t mock_read64(Volume *v, uint32_t x, uint32_t y, uint32_t z) {
+  auto *t = atomic_at(v, x, y, z);
+  return t ? *t : 0;
+}
+void mock_write64(Volume *v, uint32_t x, uint32_t y, uint32_t z, uint64_t c) {
+  if (auto *t = atomic_at(v, x, y, z))
+    *t = c;
+}
 using Shader = void(uint64_t **table);
-Shader dxil_uav, dxil_uav64, dxil_srv, dxbc_uav;
+Shader dxil_uav, dxil_uav64, dxil_lock64, dxil_offset, dxil_srv, dxbc_uav;
 }
 
 namespace WMT {
@@ -265,7 +280,8 @@ result(const char *what, const char *how, bool ok) {
 // Every place in the view and some outside it, each on a fresh volume.
 static void
 shader(const char *what, const char *how, Shader *run, Range v, uint32_t slices, bool described = true) {
-  bool wide = run == dxil_uav64, ok = true;
+  const bool wide = run == dxil_uav64, locked = run == dxil_lock64, offset = run == dxil_offset;
+  bool ok = true;
   for (uint32_t z : {0u, 1u, slices - 1, slices, slices + 1, 11u, 12u, 0x7fffffffu, 0xfffffff8u, ~0u, 0u - v.first})
     for (uint32_t x : {0u, 2u, 9u}) {
       Resource r;
@@ -276,15 +292,21 @@ shader(const char *what, const char *how, Shader *run, Range v, uint32_t slices,
       uint32_t out[8];
       memset(out, 0xcc, sizeof(out));
       heap.gpu[1].UAVTexture.resource_id = (uint64_t)out, heap.gpu[1].UAVTexture.metadata = sizeof(out);
-      auto *table = (uint64_t *)heap.gpu;
+      static uint32_t locks[4096];
+      uint64_t *arguments[] = {(uint64_t *)heap.gpu, (uint64_t *)locks};
       thread[0] = x, thread[1] = 1, thread[2] = z;
-      run(&table);
+      run(arguments);
       // Read, write 1000 more, add 7, and exchange that for 5.
-      auto *t = z < slices ? want.at(x, 1, v.first + z) : nullptr;
+      const uint32_t at = z + offset;
+      auto *t = at < slices ? want.at(x, 1, v.first + at) : nullptr;
       uint32_t old = t ? *t : 0, stored = t ? old + 1000 : 0;
       if (wide && t)
         *t = std::max<uint64_t>(*t, 77);
-      if (!wide) {
+      if (locked && t)
+        *t += 77;
+      if (locked || offset)
+        ok &= out[0] == old;
+      else if (!wide) {
         if (t)
           *t = 5;
         ok &= out[0] == old && out[1] == stored && out[2] == (t ? stored + 7 : 0);
@@ -329,7 +351,8 @@ main() {
       {"more than there are", {0, 10, 8}, 2},     {"none, past the end", {1, 6, 1}, 0},
   };
   const struct { const char *name; Shader *run; } shaders[] = {
-      {"DXIL", dxil_uav}, {"DXIL, 64-bit atomic", dxil_uav64}, {"DXBC", dxbc_uav}};
+      {"DXIL", dxil_uav}, {"DXIL, 64-bit atomic", dxil_uav64}, {"DXIL, 64-bit atomic by lock", dxil_lock64},
+      {"DXIL, a read with an offset", dxil_offset}, {"DXBC", dxbc_uav}};
   for (auto &s : shaders) {
     for (auto &v : views)
       shader(v.name, s.name, s.run, v.v, v.slices);

@@ -372,7 +372,9 @@ Metal has no view of part of a volume's planes. The second word of such a
 view's descriptor holds the first slice and their number. The shader adds the
 one and compares with the other, for reads, writes and atomics, and reports the
 number as the depth. A clear goes by the same range. A slice outside the view
-reads 0 and is not written.
+reads 0 and is not written, which Metal's language promises for a coordinate
+outside the texture. It promises nothing for atomics, so the shader leaves
+those out.
 
 The test takes the code for the descriptor and the clear from the patched DXMT,
 converts shaders in DXIL and in SM5 bytecode, and runs all of it on a volume in
