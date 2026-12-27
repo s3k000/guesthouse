@@ -557,12 +557,13 @@ static void handle_compute_cmd(struct wm_kosm_enc *e, const struct wmtcmd_base *
 		e->cs_dirty = true;
 		break;
 	}
+	case PVG_RT_PARALLEL:
 	case WMTComputeCommandDispatch:
 	case WMTComputeCommandDispatchThreads: {
 		const struct wmtcmd_compute_dispatch *c = (const void *)cmd;
 		if (!e->has_pipeline || !c->size.width || !c->size.height || !c->size.depth)
 			break;
-		if (!e->concurrent && e->sub_ops > 0 && !e->compute_had_barrier)
+		if (cmd->type != PVG_RT_PARALLEL && !e->concurrent && e->sub_ops > 0 && !e->compute_had_barrier)
 			wm_kosm_emit_barrier(cb, KOSM_BARRIER_ENCODER_STAGES, KOSM_MTL_STAGE_DISPATCH, KOSM_MTL_STAGE_DISPATCH);
 		e->compute_had_barrier = false;
 		flush_compute_table(e);

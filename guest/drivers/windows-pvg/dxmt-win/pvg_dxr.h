@@ -66,6 +66,7 @@ struct pvg_rt_sizes {
 #ifdef WINEMETAL_API
 // Private compute command, with the wmtcmd_base prefix.
 #define PVG_RT_COMMAND 0x5254u
+#define PVG_RT_PARALLEL 0x5255u
 struct pvg_rt_command {
 	uint16_t type, reserved[3];
 	struct WMTMemoryPointer next;

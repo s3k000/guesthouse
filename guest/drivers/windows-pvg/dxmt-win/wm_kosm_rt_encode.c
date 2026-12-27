@@ -356,7 +356,10 @@ const struct pvg_rt_command *wm_rt_encode(struct wm_kosm_enc *e, const struct pv
 		goto done;
 	// AS work has its own stage. The helper expands it to include the
 	// dispatch and blit stages it uses for validation and compacted sizes.
-	wm_kosm_emit_barrier(cb, KOSM_BARRIER_QUEUE_STAGES, KOSM_MTL_STAGE_ALL, KOSM_MTL_STAGE_AS);
+	if (e->sub_ops)
+		wm_kosm_emit_barrier(cb, KOSM_BARRIER_ENCODER_STAGES, KOSM_MTL_STAGE_AS, KOSM_MTL_STAGE_AS);
+	else
+		wm_kosm_emit_barrier(cb, KOSM_BARRIER_QUEUE_STAGES, KOSM_MTL_STAGE_ALL, KOSM_MTL_STAGE_AS);
 	switch (cmd->operation) {
 	case PVG_RT_BUILD:
 		ok = cmd->next.ptr ? refit_batch(e, &cmd) : build(e, cmd, NULL);
