@@ -91,8 +91,10 @@ bool wm_rt_alloc_scratch(struct wm_kosm_cb *cb, uint64_t length, uint64_t *gpu)
 {
 	if (!length)
 		return false;
-	if (wm_rt_alloc_slab(cb, length, gpu))
-		return true;
+	// The slab allocator marks the command buffer failed on refusal.
+	// Skip it altogether for requests beyond a slab on this architecture.
+	if (length <= wm_kosm_slab_bytes())
+		return wm_rt_alloc_slab(cb, length, gpu);
 	struct wm_rt_scratch *s = malloc(sizeof(*s));
 	if (!s || !wm_kosm_temp_buffer(length, &s->id, gpu)) {
 		free(s);

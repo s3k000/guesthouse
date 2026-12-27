@@ -181,11 +181,15 @@ static bool wm_kosm_temp_buffer(uint64_t size, uint32_t *id, uint64_t *gpu)
 	return true;
 }
 
+uint32_t wm_kosm_slab_bytes(void) { return 4096; }
+
 bool wm_rt_alloc_slab(struct wm_kosm_cb *cb, uint64_t length, uint64_t *gpu)
 {
 	assert(cb && length);
-	if (length > 4096)
+	if (length > wm_kosm_slab_bytes()) {
+		wm_kosm_fail_cb(cb, "out of shared inline bytes");
 		return false;
+	}
 	*gpu = 0x30000;
 	return true;
 }
@@ -436,8 +440,9 @@ int main(void)
 	wm_rt_free_buffer(&buffer.u.kosm, 14);
 	assert(destroys == creates && !wm_rt_lookup(1, cmd.src));
 	uint64_t scratch_gpu;
+	assert(wm_rt_alloc_scratch(&cb, 4096, &scratch_gpu) && scratch_gpu == 0x30000);
 	assert(!wm_rt_alloc_scratch(&cb, UINT64_MAX, &scratch_gpu) && !cb.rt_scratch);
-	assert(wm_rt_alloc_scratch(&cb, 32u << 20, &scratch_gpu) && scratch_gpu == 0x40000);
+	assert(wm_rt_alloc_scratch(&cb, 32u << 20, &scratch_gpu) && scratch_gpu == 0x40000 && !cb.failed);
 	assert(wm_rt_alloc_scratch(&cb, 17u << 20, &scratch_gpu) && destroys == creates);
 	wm_rt_retire(&cb, 17);
 	assert(!cb.rt_scratch && destroys == creates + 2);

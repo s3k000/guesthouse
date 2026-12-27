@@ -686,6 +686,11 @@ void wm_kosm_destroy_id_now(uint32_t id)
 	wm_kosm_free_id(id);
 }
 
+uint32_t wm_kosm_slab_bytes(void)
+{
+	return SLAB_BYTES;
+}
+
 #include "wm_kosm_slabs.inc"
 
 static bool wait_stage_consumed(uint64_t ring_pos)
