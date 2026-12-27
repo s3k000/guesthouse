@@ -198,7 +198,7 @@ static void typed(id<MTLCommandQueue> queue, id<MTLLibrary> lib, id<MTLBuffer> d
 int main(int argc, char **argv)
 {
 	@autoreleasepool {
-		assert(argc == 3 || argc == 5 || argc == 6 || argc == 8 || argc == 9 || argc == 10 || argc == 13 || argc == 14 || argc == 16);
+		assert(argc == 3 || argc == 5 || argc == 6 || argc == 8 || argc == 9 || argc == 10 || argc == 13 || argc == 14 || argc == 16 || argc == 17);
 		id<MTLDevice> device = MTLCreateSystemDefaultDevice();
 		assert(device.supportsRaytracing);
 		id<MTLCommandQueue> queue = [device newCommandQueue];

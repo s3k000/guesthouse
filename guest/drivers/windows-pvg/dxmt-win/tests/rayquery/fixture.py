@@ -60,6 +60,37 @@ packet = words(0x52585650, 1, 2, 0, 1, 4, 2, 0) + exports + binding + words(len(
 (out / 'pipeline.rt').write_bytes(packet)
 (out / 'invalid.rt').write_bytes(packet[:-4])
 
+def variant(name, source, version=0x60063):
+    shader(name, version, source)
+    code = (out / (name + '.dxil')).read_bytes()
+    header = words(0x52585650, 1, 2, 0, 1, 4, 2, 0)
+    (out / (name + '.rt')).write_bytes(header + exports + binding + words(len(code)) + code)
+
+# Each invocation of the inner loop is bounded at 80. The old guard
+# accumulated all 5120 iterations, skipping the final store to the UAV.
+base = Path(__file__).with_name('pipeline.ll').read_text()
+variant('loops', base.replace('  %result = load %Payload', '''  br label %outer
+outer:
+  %i = phi i32 [ 0, %0 ], [ %inext, %latch ]
+  %prior = phi i32 [ 0, %0 ], [ %sum, %latch ]
+  br label %inner
+inner:
+  %j = phi i32 [ 0, %outer ], [ %jnext, %inner ]
+  %prev = phi i32 [ %prior, %outer ], [ %sum, %inner ]
+  %sum = add i32 %prev, 1
+  %jnext = add i32 %j, 1
+  %repeat = icmp ult i32 %jnext, 80
+  br i1 %repeat, label %inner, label %latch
+latch:
+  %inext = add i32 %i, 1
+  %more = icmp ult i32 %inext, 64
+  br i1 %more, label %outer, label %done
+done:
+  %error = sub i32 %sum, 5120
+  %result = load %Payload''').replace('  %a = extractvalue %Payload %result, 0',
+    '  %hit = extractvalue %Payload %result, 0\n  %a = or i32 %hit, %error'))
+
+
 # Two names share Callable's layout, while a third name uses the next
 # DWORD in the same shader record. Preserve independent exported IDs.
 aliases = b''.join(words(0, key('Callable'), key(n)) for n in ('Same', 'Shifted'))

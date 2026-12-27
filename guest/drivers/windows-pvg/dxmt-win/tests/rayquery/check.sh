@@ -19,7 +19,7 @@ for kind in root table; do
     "$tools/airconv-mac/bin/airconvtest" "$out/query.dxil" "$out/$kind.metallib" cs_main "$out/$kind.rts"
     "$tools/airconv-mac/bin/airconvtest" "$out/pixel.dxil" "$out/ps-$kind.metallib" ps_main "$out/$kind.rts"
 done
-for kind in pipeline descriptors ranges edge layer deep aliases; do
+for kind in pipeline descriptors ranges edge layer deep aliases loops; do
     "$tools/airconv-mac/bin/airconvtest" "$out/$kind.rt" "$out/$kind.metallib" cs_main "$out/root.rts"
 done
 "$tools/airconv-mac/bin/airconvtest" "$out/typed.rt" "$out/typed.metallib" cs_main "$out/empty.rts"
@@ -34,5 +34,5 @@ if [ "${RUN_GPU:-0}" = 1 ]; then
     /usr/bin/clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework Metal "$here/run.m" -o "$out/run"
     "$out/run" "$out/root.metallib" "$out/table.metallib" "$out/ps-root.metallib" "$out/ps-table.metallib" "$out/pipeline.metallib" \
         "$out/descriptors.metallib" "$out/ranges.metallib" "$out/edge.metallib" "$out/typed.metallib" "$out/layer.metallib" "$out/layer.metallib" "$out/layer.metallib" "$out/deep.metallib" \
-        "$out/aliases.metallib" "$out/aliases.metallib"
+        "$out/aliases.metallib" "$out/aliases.metallib" "$out/loops.metallib"
 fi
