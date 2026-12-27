@@ -12,6 +12,13 @@
 static unsigned lock_entries;
 #define EnterCriticalSection(x) ((void)++lock_entries)
 #define LeaveCriticalSection(x) ((void)0)
+typedef int SRWLOCK;
+#define SRWLOCK_INIT 0
+#define AcquireSRWLockExclusive(x) assert(!(*(x))++)
+#define ReleaseSRWLockExclusive(x) assert(!--(*(x)))
+static void wm_kosm_lock(void) { EnterCriticalSection(&lock); }
+static unsigned wm_kosm_let_go(void) { return 1; }
+static void wm_kosm_take_again(unsigned held) { assert(held == 1); }
 #define KOSM_MTL_STAGE_DISPATCH (1u << 27)
 #define KOSM_MTL_STAGE_AS (1u << 29)
 #define KOSM_MTL_STAGE_ALL 0x7c00001fu
@@ -53,7 +60,7 @@ static uint32_t wm_kosm_alloc_id(bool low) { (void)low; assert(ids + 1 < MAX_IDS
 static void wm_kosm_free_id(uint32_t id) { (void)id; }
 static void wm_kosm_defer_id_destroy(uint32_t id, uint64_t after) { assert(id && after); retired_after = after; destroys++; }
 static uint64_t wm_kosm_last_commit(void) { return 9; }
-static bool wm_kosm_wait_queue(uint64_t last, uint64_t timeout)
+static bool wm_kosm_wait_queue(uint64_t last, uint32_t timeout)
 {
 	assert(last == 9 && timeout);
 	waits++;
