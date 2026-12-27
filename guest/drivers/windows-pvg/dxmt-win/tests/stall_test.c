@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-// When the driver gives up on a GPU that finishes nothing.
+// When the driver gives up on a GPU that finishes nothing, on a helper that
+// hangs, and on an answer that does not come.
 // From dxmt-win, run:
 //   cc -std=c11 -Wall -Wextra -Werror -I. tests/stall_test.c -o /tmp/stall-test && /tmp/stall-test
 #include <assert.h>
@@ -8,7 +9,7 @@
 #include "wm_kosm_stall.h"
 
 struct gpu {
-	uint64_t now, completed, last, consumed;
+	uint64_t now, completed, last, consumed, head;
 };
 
 static struct wm_commits commits;
@@ -27,11 +28,15 @@ static void commit(struct gpu *g, uint32_t waits, uint64_t end)
 	wm_commit_begin(&commits, g->last + 1, waits);
 	g->last++;
 	wm_commit_written(&commits, g->last, end);
+	g->head = end;
 }
+
+static enum wm_stall_answer answer;
 
 static bool look(struct gpu *g)
 {
-	return wm_stall_look(&stall, g->now, g->completed, g->last, g->consumed, &commits, WM_STALL_LIMIT_MS);
+	answer = wm_stall_look(&stall, g->now, g->completed, g->last, g->consumed, g->head, &commits, WM_STALL_LIMIT_MS);
+	return answer;
 }
 
 // Looks every 500 ms. The time until it gives up, or 0 within `most` ms.
@@ -79,11 +84,11 @@ int main(void)
 		g.completed++;
 	}
 
-	// The Mac builds a pipeline for ten minutes. That is no time of the GPU.
+	// The Mac builds a pipeline for nearly ten minutes. That is no time of the GPU.
 	g = fresh();
 	g.consumed = 100;
 	commit(&g, 0, 200);
-	assert(!run(&g, 600000));
+	assert(!run(&g, 599000));
 	// Encoded at last, then endless.
 	g.consumed = 200;
 	assert(run(&g, 60000) == 10000);
@@ -111,6 +116,7 @@ int main(void)
 		g.last++;
 		assert(!run(&g, 60000));
 		wm_commit_written(&commits, g.last, 6000);
+		g.head = 6000;
 		assert(!run(&g, 60000));
 		g.consumed = 6000;
 		assert(run(&g, 60000) == 10000);
@@ -143,12 +149,60 @@ int main(void)
 	g.now += 3600000;
 	assert(!run(&g, 5000));
 
+	// The helper hangs without an end: ten minutes, whatever waits for it.
+	g = fresh();
+	g.consumed = 100;
+	commit(&g, 0, 200);
+	assert(run(&g, 3600000) == 600000 && answer == WM_STALL_HELPER);
+	// So also with no commit on its way, as behind a library or a create.
+	g = fresh();
+	g.consumed = 100;
+	g.head = 136;
+	assert(run(&g, 3600000) == 600000 && answer == WM_STALL_HELPER);
+	// More being written is no sign of life.
+	g = fresh();
+	g.consumed = 100;
+	for (unsigned i = 0; i < 1200; i++, g.now += 500) {
+		g.head += 200;
+		assert(!look(&g));
+	}
+	assert(look(&g) && answer == WM_STALL_HELPER);
+	// Builds of nine minutes each, one after the other, are.
+	g = fresh();
+	g.head = 1000;
+	for (g.consumed = 0; g.consumed < 1000; g.consumed += 100)
+		assert(!run(&g, 540000));
+	assert(!run(&g, 3600000));
+	// The machine sleeps for a day in the middle, and somebody pauses it often.
+	g = fresh();
+	g.head = 100;
+	assert(!run(&g, 300000));
+	g.now += 86400000;
+	assert(!run(&g, 200000));
+	for (unsigned i = 0; i < 1000; i++, g.now += 5000)
+		assert(!look(&g));
+
+	// An answer: late 8 s after the Mac has read the request, or when it was
+	// busy with others for ten minutes. A pause is neither.
+	struct wm_reply r = {0};
+	uint64_t now = 5000000;
+	for (unsigned i = 0; i < 500; i++, now += 1000)
+		assert(!wm_reply_late(&r, now, false, 8000));
+	now += 3600000;
+	for (unsigned i = 0; i < 8; i++, now += 1000)
+		assert(!wm_reply_late(&r, now, true, 8000));
+	assert(wm_reply_late(&r, now, true, 8000));
+	r = (struct wm_reply){0};
+	for (unsigned i = 0; i < 600; i++, now += 1000)
+		assert(!wm_reply_late(&r, now, false, 8000));
+	assert(wm_reply_late(&r, now, false, 8000));
+
 	// A lower limit, as a test with a job that does end would use.
 	g = fresh();
 	commit(&g, 0, 0);
-	assert(!wm_stall_look(&stall, 0, 0, 1, 0, &commits, 1000));
-	assert(!wm_stall_look(&stall, 900, 0, 1, 0, &commits, 1000));
-	assert(wm_stall_look(&stall, 1000, 0, 1, 0, &commits, 1000));
+	assert(!wm_stall_look(&stall, 0, 0, 1, 0, 0, &commits, 1000));
+	assert(!wm_stall_look(&stall, 900, 0, 1, 0, 0, &commits, 1000));
+	assert(wm_stall_look(&stall, 1000, 0, 1, 0, 0, &commits, 1000));
 	printf("stall_test: PASS\n");
 	return 0;
 }

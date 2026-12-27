@@ -526,7 +526,7 @@ static bool create_storage(struct wm_rt_storage *s, bool retry)
 		uint64_t last = wm_kosm_last_commit();
 		wm_kosm_defer_id_destroy(r.id, last);
 		if (ok && retry && (status == KOSM_ERR_LIMIT || status == KOSM_ERR_NO_MEMORY) &&
-		    wm_kosm_wait_queue(last, 10000000000ULL)) {
+		    wm_kosm_wait_queue(last, 10000)) {
 			wm_kosm_reap();
 			return create_storage(s, false);
 		}

@@ -174,7 +174,7 @@ uint32_t wm_kosm_alloc_event_slot(void);
 bool wm_kosm_ring_write(const void *rec, uint32_t bytes);
 void wm_kosm_publish(void);
 bool wm_kosm_wait_value(uint32_t id, uint32_t serial, uint64_t *val_out, uint32_t *status_out);
-bool wm_kosm_wait_queue(uint64_t commit_no, uint64_t timeout_ns);
+bool wm_kosm_wait_queue(uint64_t commit_no, uint32_t timeout_ms);
 bool wm_kosm_wait_commit(uint64_t commit_no);
 bool wm_kosm_wait_event(uint32_t slot, uint64_t value, uint64_t timeout_ms);
 bool wm_kosm_bind_event(uint32_t slot, uint64_t value, HANDLE win32_event);
