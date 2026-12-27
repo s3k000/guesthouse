@@ -47,7 +47,7 @@ typedef struct umd12_device {
 	BOOL lock_ready;
 	// umd12_loss.c, set and read by any thread: the device is removed, a
 	// report is queued, made, and by which thread.
-	volatile LONG removed, loss_queued, loss_told, loss_teller;
+	volatile LONG removed, loss_told, loss_teller;
 	struct umd12_command_queue *last_queue;
 	ID3D12Resource *query_answers;	// umd12_query.c
 	// Queues that complete fences without a drain (umd12_async.c), for a

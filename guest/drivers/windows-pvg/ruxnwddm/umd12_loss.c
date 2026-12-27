@@ -22,8 +22,7 @@ void umd12_set_removed(UMD12_DEVICE *dev)
 	InterlockedExchange(&dev->removed, 1);
 }
 
-// In a DDI call, with no lock held: tells the runtime once. Only there is
-// pfnSetErrorCb known to be allowed. TRUE: the device is removed.
+// With no lock held: tells the runtime once. TRUE: the device is removed.
 BOOL umd12_report_loss(UMD12_DEVICE *dev)
 {
 	LONG me = (LONG)GetCurrentThreadId();
@@ -53,29 +52,11 @@ void umd12_tell_removed(UMD12_DEVICE *dev)
 	umd12_report_loss(dev);
 }
 
-static void APIENTRY loss_work(void *context)
-{
-	umd12_report_loss(context);
-}
-
-static void APIENTRY loss_work_cancelled(void *context)
-{
-	UNREFERENCED_PARAMETER(context);
-}
-
-// From a thread of the driver's own: a program that only waits for its fence
-// makes no DDI call that could tell the runtime. A thread of the runtime does
-// it then.
+// From the thread that waits for the GPU: a program that only waits for its
+// fence makes no DDI call that could tell the runtime. The runtime takes work for
+// a thread of its own (pfnQueueBackgroundProcessingWorkCb), but never ran it.
 void umd12_queue_loss_report(UMD12_DEVICE *dev)
 {
-	const D3D12DDI_CORELAYER_DEVICECALLBACKS_0062 *core = (const void *)dev->core;
-	HRESULT hr = E_NOTIMPL;
-
 	umd12_set_removed(dev);
-	if (InterlockedCompareExchange(&dev->loss_told, 0, 0) || InterlockedExchange(&dev->loss_queued, 1))
-		return;
-	if (dev->adapter && dev->adapter->ddi_version >= D3D12DDI_SUPPORTED_0062 && core &&
-	    core->pfnQueueBackgroundProcessingWorkCb)
-		hr = core->pfnQueueBackgroundProcessingWorkCb(dev->runtime, loss_work, loss_work_cancelled, dev);
-	umd_logf("umd12 device removed, report queued hr=%x", (ULONG64)(ULONG)hr);
+	umd12_report_loss(dev);
 }

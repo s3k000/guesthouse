@@ -136,9 +136,6 @@ typedef struct {
 	HRESULT (*pfnDestroySynchronizationObjectCb)(HANDLE, const D3DDDICB_DESTROYSYNCHRONIZATIONOBJECT *);
 } D3DDDI_DEVICECALLBACKS;
 typedef struct { void *handle; } D3D12DDI_HRTDEVICE, D3D12DDI_HRTCOMMANDQUEUE;
-typedef struct { HRESULT (*pfnQueueBackgroundProcessingWorkCb)(D3D12DDI_HRTDEVICE, void (*)(void *), void (*)(void *), void *);
-} D3D12DDI_CORELAYER_DEVICECALLBACKS_0062, D3D12DDI_CORELAYER_DEVICECALLBACKS_0022;
-#define D3D12DDI_SUPPORTED_0062 62
 typedef struct { void *pDrvPrivate; } D3D12DDI_HCOMMANDQUEUE, D3D12DDI_HCOMMANDLIST;
 typedef struct { SIZE_T ptr; } D3D12DDI_CPU_DESCRIPTOR_HANDLE;
 typedef struct { D3D12DDI_HCOMMANDLIST Fence; UINT64 Value; UINT PhysicalAdapterMask; } D3D12DDIARG_FENCE_OPERATION;
@@ -155,14 +152,11 @@ typedef struct {
 #define UMD12_Q_SYNC_MAX 8
 struct umd_frame_cap { int unused; };
 struct umd12_command_queue;
-typedef struct { UINT64 ddi_version; } UMD12_ADAPTER;
 typedef struct {
-	UMD12_ADAPTER *adapter;
 	D3D12DDI_HRTDEVICE runtime;
 	const D3DDDI_DEVICECALLBACKS *kt;
-	const D3D12DDI_CORELAYER_DEVICECALLBACKS_0022 *core;
 	ID3D12Device *inner;
-	volatile LONG removed, loss_queued, loss_told, loss_teller;
+	volatile LONG removed, loss_told, loss_teller;
 	SRWLOCK async_lock;
 	struct umd12_command_queue *async_queues[UMD12_ASYNC_QUEUES];
 	SRWLOCK surf_rtv_lock;
