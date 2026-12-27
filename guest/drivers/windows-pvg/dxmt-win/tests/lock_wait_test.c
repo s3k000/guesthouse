@@ -616,6 +616,47 @@ static void memory_at_once(bool private)
 	}
 }
 
+// Many threads that all fit into one piece of new memory: one makes it. Then
+// one kind of which there may only be so many.
+static void *one_mib(void *arg)
+{
+	NSObject_release(commit(0));	// needs memory for its commands, too
+	return (void *)(uintptr_t)new_buffer(1u << 20, arg);
+}
+
+static void *pooled_heap(void *unused)
+{
+	struct WMTHeapInfo info = { .size = 4u << 20 };
+
+	(void)unused;
+	return (void *)(uintptr_t)MTLDevice_newHeap(0, &info);
+}
+
+static void one_makes_it(void)
+{
+	static const struct { void *(*make)(void *); void *arg; unsigned threads, regions, heaps; } turns[] = {
+		{ one_mib, NULL, 8, 2, 0 }, { one_mib, (void *)1, 8, 0, 1 }, { pooled_heap, NULL, 12, 3, 0 },
+	};
+
+	for (unsigned k = 0; k < 3; k++) {
+		pthread_t t[12];
+		void *made[12];
+		unsigned regions = mac_regions, heaps = mac_heaps;
+
+		mac_blocked = GetTickCount64() + 4000;
+		for (unsigned i = 0; i < turns[k].threads; i++)
+			t[i] = start(turns[k].make, turns[k].arg);
+		for (unsigned i = 0; i < turns[k].threads; i++) {
+			pthread_join(t[i], &made[i]);
+			check(made[i], "no memory");
+		}
+		printf("     %u threads: %u regions, %u heaps\n", turns[k].threads, mac_regions - regions, mac_heaps - heaps);
+		check(mac_regions - regions <= turns[k].regions && mac_heaps - heaps <= turns[k].heaps, "made too often");
+		for (unsigned i = 0; i < turns[k].threads; i++)
+			NSObject_release((obj_handle_t)(uintptr_t)made[i]);
+	}
+}
+
 static void slabs_at_once(void) { memory_at_once(false); }
 static void private_slabs_at_once(void) { memory_at_once(true); }
 
@@ -693,6 +734,7 @@ int main(int argc, char **argv)
 		{ "the Mac's helper hangs", mac_that_hangs, true },
 		{ "threads that need new shared memory at once", slabs_at_once },
 		{ "threads that need new private memory at once", private_slabs_at_once },
+		{ "one of many threads makes what all need", one_makes_it },
 		{ "threads that replace each other's structures", structures_replaced },
 		{ "the same, second half", structures_replaced, false, NULL, 1 },
 		{ "views of two heaps in one place of the table", views_kept, false, "2" },
@@ -714,6 +756,7 @@ int main(int argc, char **argv)
 			alarm(60);
 			if (scenes[i].keep)
 				setenv("RUXN_PLACED_BUFFERS", scenes[i].keep, 1);
+			setenv("RUXN_HEAP_POOL", "1", 1);
 			half = scenes[i].half;
 			mac_start();
 			queue = MTLDevice_newCommandQueue(0, 64);

@@ -235,18 +235,9 @@ static struct wm_kosm_slab *new_slab(uint32_t bytes, bool streams)
 	return s;
 }
 
-static bool alloc_from_slab(bool streams, uint64_t size, uint64_t align, bool gpu64k,
-			    struct wm_kosm_slab **slab_out, uint32_t *offset_out,
-			    uint32_t *alloc_len_out)
+static bool find_in_slabs(uint32_t bytes, bool streams, uint64_t need, uint64_t eff_align, bool gpu64k,
+			  struct wm_kosm_slab **slab_out, uint32_t *offset_out, uint32_t *alloc_len_out)
 {
-	uint64_t need = align_up_u64(size ? size : 16, 16);
-	uint64_t eff_align = gpu64k ? (align > 65536u ? align : 65536u) : (align ? align : 256u);
-
-	bool heap = !streams && gpu64k && align == (4u << 20);
-	uint32_t bytes = heap ? HEAP_SLAB_BYTES : (streams ? STREAM_SLAB_BYTES : SLAB_BYTES);
-
-	if (need > bytes || (heap && need > bytes - eff_align + 1))
-		return false;
 	for (int pass = 0; pass < 2; pass++) {
 		for (unsigned si = 0; si < MOST_SLABS; si++) {
 			struct wm_kosm_slab *s = &slabs[si];
@@ -300,13 +291,31 @@ static bool alloc_from_slab(bool streams, uint64_t size, uint64_t align, bool gp
 		if (pass == 0)
 			wm_kosm_reap();
 	}
-	if (heap && (heap_slabs >= MOST_HEAP_SLABS || heap_memory_low()))
-		return false;
-	struct wm_kosm_slab *ns = new_slab(bytes, streams);
+	return false;
+}
 
-	if (!ns)
+static bool alloc_from_slab(bool streams, uint64_t size, uint64_t align, bool gpu64k,
+			    struct wm_kosm_slab **slab_out, uint32_t *offset_out,
+			    uint32_t *alloc_len_out)
+{
+	uint64_t need = align_up_u64(size ? size : 16, 16);
+	uint64_t eff_align = gpu64k ? (align > 65536u ? align : 65536u) : (align ? align : 256u);
+
+	bool heap = !streams && gpu64k && align == (4u << 20);
+	uint32_t bytes = heap ? HEAP_SLAB_BYTES : (streams ? STREAM_SLAB_BYTES : SLAB_BYTES);
+	enum wm_kosm_shared kind = heap ? MAKE_HEAP_SLAB : streams ? MAKE_STREAM_SLAB : MAKE_SLAB;
+
+	if (need > bytes || (heap && need > bytes - eff_align + 1))
 		return false;
-	return alloc_from_slab(streams, size, align, gpu64k, slab_out, offset_out, alloc_len_out);
+	if (find_in_slabs(bytes, streams, need, eff_align, gpu64k, slab_out, offset_out, alloc_len_out))
+		return true;
+	wm_kosm_make_begin(kind);
+	bool ok = find_in_slabs(bytes, streams, need, eff_align, gpu64k, slab_out, offset_out, alloc_len_out);
+
+	if (!ok && !(heap && (heap_slabs >= MOST_HEAP_SLABS || heap_memory_low())) && new_slab(bytes, streams))
+		ok = find_in_slabs(bytes, streams, need, eff_align, gpu64k, slab_out, offset_out, alloc_len_out);
+	wm_kosm_make_end(kind);
+	return ok;
 }
 
 bool wm_kosm_shared_alloc(uint64_t size, uint64_t align, bool gpu64k,

@@ -478,6 +478,25 @@ void wm_kosm_take_again(unsigned held)
 		ring_make_room();
 }
 
+// What several threads miss at the same moment one of them makes. The others
+// wait for that, with the lock let go, and so look again after this call.
+static SRWLOCK making[MAKE_KINDS] = { [0 ... MAKE_KINDS - 1] = SRWLOCK_INIT };
+
+void wm_kosm_make_begin(enum wm_kosm_shared what)
+{
+	if (TryAcquireSRWLockExclusive(&making[what]))
+		return;
+	unsigned held = wm_kosm_let_go();
+
+	AcquireSRWLockExclusive(&making[what]);
+	wm_kosm_take_again(held);
+}
+
+void wm_kosm_make_end(enum wm_kosm_shared what)
+{
+	ReleaseSRWLockExclusive(&making[what]);
+}
+
 // The lock for whatever writes to the ring. Room is made before anything is
 // begun: records that belong together, as a commit and its signals, are then
 // written without letting go in between.

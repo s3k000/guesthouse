@@ -67,6 +67,7 @@ static inline void LeaveCriticalSection(CRITICAL_SECTION *c)
 typedef pthread_rwlock_t SRWLOCK;
 #define SRWLOCK_INIT PTHREAD_RWLOCK_INITIALIZER
 #define AcquireSRWLockExclusive(l) ((void)pthread_rwlock_wrlock(l))
+#define TryAcquireSRWLockExclusive(l) (!pthread_rwlock_trywrlock(l))
 #define ReleaseSRWLockExclusive(l) ((void)pthread_rwlock_unlock(l))
 #define AcquireSRWLockShared(l) ((void)pthread_rwlock_rdlock(l))
 #define ReleaseSRWLockShared(l) ((void)pthread_rwlock_unlock(l))

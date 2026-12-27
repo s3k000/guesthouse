@@ -181,6 +181,8 @@ static bool pvg_kmt_kosm_escape(int op, struct ruxnwddm_escape_kosm_region_free 
 	return true;
 }
 
+#define wm_kosm_make_begin(what) ((void)(what))
+#define wm_kosm_make_end(what) ((void)(what))
 struct kosm_ref {
 	uint32_t region, offset;
 };
