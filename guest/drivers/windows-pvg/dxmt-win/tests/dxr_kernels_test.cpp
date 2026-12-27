@@ -140,7 +140,7 @@ game(Kernels &k) {
   o.add(k, {{10, PVG_DXR_CLOSEST_HIT, Call}, {11, PVG_DXR_ANY_HIT, 0}});
   o.add(k, {{20, PVG_DXR_MISS, 0}});
   o.add(k, {{30, PVG_DXR_CALLABLE, 0}});
-  o.parts.bindings = {{0, 0, 0, 1, 0, 4}, {10, 1, 0, 1, 0, 1}, {1, 2, 0, 1, 0, 1}};
+  o.parts.bindings = {{0, 0, 0, 1, 0, 4}, {1, 2, 0, 1, 0, 1}, {10, 1, 0, 1, 0, 1}};
   return o;
 }
 
@@ -181,10 +181,36 @@ sharing() {
   CHECK(!differs([](DXRParts &) {}));
   CHECK(differs([](DXRParts &p) { p.depth = 2; }));
   CHECK(differs([](DXRParts &p) { p.flags = 0x100; }));
-  CHECK(differs([](DXRParts &p) { p.bindings[1].offset = 8; }));
+  CHECK(differs([](DXRParts &p) { p.bindings[2].offset = 8; }));
   CHECK(differs([](DXRParts &p) { p.bindings[0].count = 5; }));
   CHECK(differs([](DXRParts &p) { p.shaders[3].selector = 13; }));
   CHECK(differs([](DXRParts &p) { p.libraries.back() = std::make_shared<DXRLibrary>(*p.libraries.back()); }));
+
+  // A program names the same shaders in another order each time.
+  auto turned = [](DXRParts &p) {
+    auto last = uint32_t(p.libraries.size() - 1);
+    std::reverse(p.libraries.begin(), p.libraries.end());
+    std::reverse(p.shaders.begin(), p.shaders.end());
+    std::rotate(p.shaders.begin(), p.shaders.begin() + 2, p.shaders.end());
+    for (auto &e : p.shaders)
+      e.library = last - e.library;
+    std::rotate(p.bindings.begin(), p.bindings.begin() + 1, p.bindings.end());
+  };
+  CHECK(!differs(turned));
+  auto c = game(k);
+  turned(c.parts);
+  CHECK(k.kernel(c.parts, 0, root, 4) == k.kernel(a.parts, 0, root, 4));
+  CHECK(k.kernel(c.parts, 1, root, 4)->parts.input(1) == one->parts.input(1));
+  // Of two bindings of one shader for a register the first counts, so their
+  // order is not the program's whim.
+  auto twice = [&](uint32_t first, uint32_t second) {
+    auto c = game(k);
+    c.parts.bindings.push_back({10, 5, 0, 1, first, 1});
+    c.parts.bindings.push_back({10, 5, 0, 1, second, 1});
+    return k.kernel(c.parts, 1, root, 4);
+  };
+  auto low = twice(4, 8), high = twice(8, 4);
+  CHECK(low != high && low->parts.bindings.back().offset == 8 && high->parts.bindings.back().offset == 4);
 
   // A shader is known as launched in the next object, too.
   CHECK(!k.wasLaunched(b.parts, 1));

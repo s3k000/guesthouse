@@ -82,18 +82,11 @@ struct DXRParts {
     out = {};
     out.depth = depth;
     out.flags = flags;
-    std::vector<uint32_t> place(libraries.size(), UINT32_MAX);
-    for (auto e : shaders) {
+    out.libraries = libraries;
+    for (auto &e : shaders) {
       auto *f = facts(e);
-      if (only && (f->stage == PVG_DXR_RAYGEN ? e.selector != only : !(kinds & PVG_DXR_KIND(f->stage))))
-        continue;
-      auto &at = place[e.library];
-      if (at == UINT32_MAX) {
-        at = uint32_t(out.libraries.size());
-        out.libraries.push_back(libraries[e.library]);
-      }
-      e.library = at;
-      out.shaders.push_back(e);
+      if (!only || (f->stage == PVG_DXR_RAYGEN ? e.selector == only : kinds & PVG_DXR_KIND(f->stage)))
+        out.shaders.push_back(e);
     }
     std::set<uint32_t> kept{0};
     for (auto &e : out.shaders)
@@ -101,7 +94,29 @@ struct DXRParts {
     for (auto &b : bindings)
       if (kept.count(b.selector))
         out.bindings.push_back(b);
+    out.order();
     return true;
+  }
+
+  // Programs name the same shaders in another order each time. One order for
+  // all, or no kernel would be found again. What binds one shader's registers
+  // stays as it was: airconv takes the first that fits.
+  void
+  order() {
+    auto less = [](const auto &a, const auto &b) { return a.selector < b.selector; };
+    std::stable_sort(shaders.begin(), shaders.end(), less);
+    std::stable_sort(bindings.begin(), bindings.end(), less);
+    std::vector<uint32_t> place(libraries.size(), UINT32_MAX);
+    std::vector<std::shared_ptr<const DXRLibrary>> ordered;
+    for (auto &e : shaders) {
+      auto &at = place[e.library];
+      if (at == UINT32_MAX) {
+        at = uint32_t(ordered.size());
+        ordered.push_back(libraries[e.library]);
+      }
+      e.library = at;
+    }
+    libraries = std::move(ordered);
   }
 
   // What airconv reads. only: 0 for a kernel of all these shaders.

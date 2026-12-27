@@ -61,6 +61,8 @@ COPY, SHARE = 0x40000000, 0x80000000
 
 def state(name, names, only, flags=COPY):
     # b0,space1 of ClosestB at byte 32 of its record
+    if only:  # the driver's order
+        names = sorted(names, key=key)
     local = words(key('ClosestB'), 1, 0, 1, 0, 1) if 'ClosestB' in names else b''
     (out / (name + '.rt')).write_bytes(
         words(0x52585650, 1, 3, flags, 1, len(names), len(local) // 24, only) +
