@@ -90,7 +90,12 @@ reduce(char **argv) {
 
 static thread_local bool user;
 static std::atomic<int> builds, reads, running, most;
-static std::atomic<bool> failing, slow, gate;
+static std::atomic<bool> failing, slow, gate, gpuLost;
+
+static bool
+lost() {
+  return gpuLost;
+}
 
 static bool
 build(Kernels::Kernel &k) {
@@ -146,7 +151,7 @@ game(Kernels &k) {
 
 static void
 sharing() {
-  Kernels k(build, read);
+  Kernels k(build, read, lost);
   const char root[] = "root", other[] = "tree";
   auto a = game(k), b = game(k);
   CHECK(reads == 6);
@@ -225,7 +230,7 @@ sharing() {
 
 static void
 failures() {
-  Kernels k(build, read);
+  Kernels k(build, read, lost);
   auto o = game(k);
   o.add(k, {{666, PVG_DXR_RAYGEN, 0}});
   auto bad = k.kernel(o.parts, 666, "", 0), good = k.kernel(o.parts, 1, "", 0);
@@ -247,7 +252,7 @@ threads() {
   slow = true;
   builds = most = 0;
   {
-    Kernels k(build, read, 3);
+    Kernels k(build, read, lost, 3);
     std::vector<std::thread> users;
     std::atomic<int> wrong = 0;
     for (int t = 0; t < 8; ++t)
@@ -277,7 +282,7 @@ threads() {
   CHECK(running == 0);
 
   // One kernel wanted by many at once is built once.
-  Kernels k(build, read);
+  Kernels k(build, read, lost);
   auto o = game(k);
   auto kernel = k.kernel(o.parts, 1, "", 0);
   builds = 0;
@@ -300,7 +305,7 @@ threads() {
 // side, and only that.
 static void
 launchedBefore() {
-  Kernels k(build, read, 3);
+  Kernels k(build, read, lost, 3);
   auto kernels = [&](DXRParts &parts, std::vector<uint32_t> ids) {
     std::vector<Kernels::Use> all;
     for (auto id : ids)
@@ -337,6 +342,65 @@ launchedBefore() {
   CHECK(!k.buildLaunched(bad) && k.ready(bad[0]) && k.ready(bad[2]));
 }
 
+// A program throws its objects away and asks for the same kernels again.
+static void
+keeping() {
+  auto kernel = [](Kernels &k, uint32_t flags, uint32_t only = 1) {
+    auto o = game(k);
+    o.parts.flags = flags;
+    return k.kernel(o.parts, only, "", 0);
+  };
+  {
+    Kernels k(build, read, lost, 4, 3);
+    builds = 0;
+    for (int pass = 0; pass < 3; ++pass)
+      for (uint32_t only = 1; only <= 3; ++only) {
+        auto one = kernel(k, 0, only);
+        CHECK(k.ready(one) == (pass > 0) && k.build(one) && one->pipeline.id == int(only));
+      }
+    CHECK(builds == 3 && held == 3);
+    // Those nobody used for the longest time go first, and the unfinished.
+    kernel(k, 7);
+    for (uint32_t flags : {1, 2, 3, 1, 4})
+      CHECK(k.build(kernel(k, flags)));
+    CHECK(builds == 7 && held == 3);
+    CHECK(!k.ready(kernel(k, 2)) && k.ready(kernel(k, 1)) && k.ready(kernel(k, 3)) && k.ready(kernel(k, 4)));
+    // One in use is not among them.
+    auto mine = kernel(k, 1);
+    for (uint32_t flags : {11, 12, 13, 14})
+      CHECK(k.build(kernel(k, flags)));
+    CHECK(k.ready(mine) && mine->pipeline.id == 1 && held == 4);
+    // With the GPU all of them are lost.
+    gpuLost = true;
+    mine = {};
+    gpuLost = false;
+    CHECK(held == 3 && !k.ready(kernel(k, 1)) && k.ready(kernel(k, 12)));
+    gpuLost = true;
+    auto dead = kernel(k, 14);
+    CHECK(!k.ready(dead) && !dead->pipeline.id && held == 2);
+    gpuLost = false;
+  }
+  CHECK(!held);
+  // Many threads take and leave more kernels than are kept.
+  std::atomic<int> wrong = 0;
+  {
+    Kernels k(build, read, lost, 4, 2);
+    std::vector<std::thread> users;
+    for (int t = 0; t < 8; ++t)
+      users.emplace_back([&, t] {
+        user = true;
+        for (int i = 0; i < 1500; ++i) {
+          auto one = kernel(k, (t * 7 + i) % 5, 1 + i % 2);
+          wrong += !k.build(one) || !k.ready(one) || one->pipeline.id != 1 + i % 2;
+        }
+      });
+    for (auto &u : users)
+      u.join();
+    CHECK(!wrong && held <= 2);
+  }
+  CHECK(!held);
+}
+
 // An object goes while its kernels wait and are being built, and the device
 // right behind it: nothing is left then, and nothing waits for the rest.
 static void
@@ -345,7 +409,7 @@ end() {
   gate = true;
   std::thread later;
   {
-    Kernels k(build, read, 2);
+    Kernels k(build, read, lost, 2);
     {
       auto o = game(k);
       std::vector<Kernels::Use> mine;
@@ -361,13 +425,13 @@ end() {
         gate = false;
       });
     }
-    CHECK(running == 0 && !held);
+    CHECK(running == 0);
   }
-  CHECK(builds <= 50);
+  CHECK(builds <= 50 && !held);
   later.join();
   // Again and again, to meet every moment.
   for (int i = 0; i < 300; ++i) {
-    Kernels k(build, read, 3);
+    Kernels k(build, read, lost, 3);
     auto o = game(k);
     std::vector<Kernels::Use> mine;
     for (uint32_t only = 1; only <= 3; ++only) {
@@ -377,7 +441,7 @@ end() {
     if (i % 3 == 0)
       CHECK(k.build(mine[1]));
     mine.clear();
-    CHECK(running == 0 && !held);
+    CHECK(running == 0);
   }
 }
 
@@ -390,6 +454,7 @@ main(int argc, char **argv) {
   failures();
   threads();
   launchedBefore();
+  keeping();
   end();
   CHECK(!held && !misplaced);
   printf("Ray tracing kernels: sharing, failures, threads and the end %s\n", failed ? "FAILED" : "passed");

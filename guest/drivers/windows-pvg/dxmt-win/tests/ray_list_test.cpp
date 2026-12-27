@@ -336,18 +336,18 @@ struct MTLD3D12Device {
   std::mutex buffers_lock;
   shared_mutex hand_over;
   shared_mutex &GetHandOverMutex() { return hand_over; }
-  DXRKernels<Com<ID3D12PipelineState>> kernels{[this](auto &k) {
+  DXRKernels<RayPipeline> kernels{[this](auto &k) {
     uint32_t id = k.only ? k.only : k.parts.shaders[0].selector;
-    k.pipeline = &pipelines[id];
+    k.pipeline = {{WMT::ComputePipelineState{pipelines[id].pso}}, pipelines[id].threadgroup_size};
     meanwhile(whileBuilding);
     return id != failing;
   }, [](DXRLibrary &l) {
     l.shaders = {{l.bytes[0], PVG_DXR_RAYGEN, 0}};
     return true;
-  }};
+  }, [] { return false; }};
   WMT::ComputePipelineState GetIndirectExpandPipeline() { return {kExpand}; }
   WMT::ComputePipelineState GetHelperKernel(const char *) { return {kAsk}; }
-  DXRKernels<Com<ID3D12PipelineState>> &GetRayKernels() { return kernels; }
+  DXRKernels<RayPipeline> &GetRayKernels() { return kernels; }
   uint64_t GetLockTableAddress() { return 5; }
   BufferAllocation *LookupBufferByVA(uint64_t, uint64_t, uint64_t *) { return nullptr; }
   MTLD3D12Device &GetMTLDevice() { return *this; }
@@ -661,8 +661,10 @@ main() {
     else
       for (auto id : ids)
         o.variant.each[id] = device.kernels.kernel(p, id, "", 0);
-    if (o.variant.only)
+    if (o.variant.only) {
       CHECK(device.kernels.build(o.variant.only));
+      o.variant.pipeline = &pipelines[ids[0]];
+    }
   };
   make(several, {1, 2, 3});
   make(single, {4});

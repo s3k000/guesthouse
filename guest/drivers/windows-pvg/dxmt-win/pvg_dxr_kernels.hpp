@@ -211,6 +211,8 @@ public:
   }
 };
 
+template <typename Pipeline> class DXRKernels;
+
 template <typename Pipeline> struct DXRKernel {
   DXRParts parts;
   uint32_t only = 0;
@@ -221,13 +223,15 @@ template <typename Pipeline> struct DXRKernel {
   std::condition_variable changed;
   enum { New, Building, Ready, Failed } state = New;
   unsigned users = 0;
+  uint64_t idle = 0; // since when nobody uses it and the table keeps it, or 0
+  DXRKernels<Pipeline> *table = nullptr;
   bool queued = false;
   std::atomic<bool> launched = false;
 };
 
 // Somebody who needs a kernel. The last one waits for a thread that still
-// builds it and lets go of the pipeline himself: it holds the device, which
-// must not end on a thread of its own.
+// builds it, as building needs the device, and leaves a finished one to the
+// table. He must be gone before the table is.
 template <typename Pipeline> class DXRKernelUse {
   std::shared_ptr<DXRKernel<Pipeline>> k_;
 
@@ -236,7 +240,8 @@ public:
   explicit DXRKernelUse(std::shared_ptr<DXRKernel<Pipeline>> k) : k_(std::move(k)) {
     if (k_) {
       std::lock_guard guard(k_->lock);
-      ++k_->users;
+      if (!k_->users++ && k_->idle)
+        k_->table->taken(*k_);
     }
   }
   DXRKernelUse(const DXRKernelUse &o) : DXRKernelUse(o.k_) {}
@@ -249,16 +254,13 @@ public:
   ~DXRKernelUse() {
     if (!k_)
       return;
-    Pipeline last{};
     std::unique_lock guard(k_->lock);
     if (--k_->users)
       return;
     k_->changed.wait(guard, [&] { return k_->state != DXRKernel<Pipeline>::Building; });
-    if (k_->users)
-      return; // somebody new came while this one waited
-    std::swap(last, k_->pipeline);
-    k_->state = DXRKernel<Pipeline>::New;
-    guard.unlock();
+    if (k_->users || k_->idle)
+      return; // somebody new came while this one waited, and may have gone again
+    k_->table->left(k_, guard);
   }
   explicit operator bool() const { return bool(k_); }
   DXRKernel<Pipeline> &operator*() const { return *k_; }
@@ -276,9 +278,14 @@ public:
   using Builder = std::function<bool(Kernel &)>;
   // The facts of a library, false if it is none.
   using Reader = std::function<bool(DXRLibrary &)>;
+  // Whether the GPU is lost, and with it every pipeline.
+  using Lost = std::function<bool()>;
 
-  DXRKernels(Builder build, Reader read, unsigned threads = 4)
-      : build_(std::move(build)), read_(std::move(read)), most_(threads) {}
+  // Programs throw their state objects away and ask for the same ones again. So
+  // the table keeps the last finished kernels nobody uses, at most idle of them.
+  // A Pipeline must not hold the device, or the device would never end.
+  DXRKernels(Builder build, Reader read, Lost lost, unsigned threads = 4, size_t idle = 128)
+      : build_(std::move(build)), read_(std::move(read)), lost_(std::move(lost)), most_(threads), most_idle_(idle) {}
 
   // Nobody uses a kernel any more.
   ~DXRKernels() {
@@ -328,6 +335,7 @@ public:
       auto k = std::make_shared<Kernel>();
       k->parts = std::move(parts);
       k->only = only;
+      k->table = this;
       auto *p = static_cast<const uint8_t *>(root);
       if (rootSize)
         k->root.assign(p, p + rootSize);
@@ -369,7 +377,7 @@ public:
     }
     std::lock_guard guard(lock_);
     waiting_.push_back(use.shared());
-    if (threads_.size() < most_ && idle_ < waiting_.size()) {
+    if (threads_.size() < most_ && free_ < waiting_.size()) {
       thread_t t;
       if (start(t))
         threads_.push_back(t);
@@ -414,6 +422,54 @@ public:
   }
 
 private:
+  friend Use;
+
+  // Under the kernel's lock: somebody uses it again.
+  void
+  taken(Kernel &k) {
+    {
+      std::lock_guard guard(idle_lock_);
+      auto i = std::find_if(idle_.begin(), idle_.end(), [&](auto &e) { return e.first == k.idle; });
+      if (i != idle_.end())
+        idle_.erase(i);
+    }
+    k.idle = 0;
+    if (lost_())
+      forget(k);
+  }
+
+  // Nobody uses a kernel any more. Its lock is let go here.
+  void
+  left(const std::shared_ptr<Kernel> &k, std::unique_lock<std::mutex> &guard) {
+    Pipeline last{};
+    std::deque<std::pair<uint64_t, std::shared_ptr<Kernel>>> over;
+    if (k->state != Kernel::Ready || !most_idle_ || lost_()) {
+      last = forget(*k);
+    } else {
+      std::lock_guard mine(idle_lock_);
+      k->idle = ++clock_;
+      idle_.emplace_back(k->idle, k);
+      for (; idle_.size() > most_idle_; idle_.pop_front())
+        over.push_back(std::move(idle_.front()));
+    }
+    guard.unlock();
+    for (auto &[since, old] : over) {
+      std::lock_guard its(old->lock);
+      if (old->idle != since)
+        continue; // somebody took it just now
+      old->idle = 0;
+      last = forget(*old);
+    }
+  }
+
+  static Pipeline
+  forget(Kernel &k) {
+    Pipeline last{};
+    std::swap(last, k.pipeline);
+    k.state = Kernel::New;
+    return last;
+  }
+
   using Shader = std::pair<std::shared_ptr<const DXRLibrary>, uint32_t>;
 #ifdef _WIN32
   using thread_t = HANDLE;
@@ -447,9 +503,9 @@ private:
   work() {
     std::unique_lock guard(lock_);
     for (;;) {
-      ++idle_;
+      ++free_;
       wake_.wait(guard, [&] { return stop_ || !waiting_.empty(); });
-      --idle_;
+      --free_;
       if (stop_)
         return;
       auto k = waiting_.front().lock();
@@ -513,6 +569,7 @@ private:
 
   Builder build_;
   Reader read_;
+  Lost lost_;
   DXRShared<const DXRLibrary> libraries_;
   DXRShared<Kernel> kernels_;
   std::mutex lock_; // the rest
@@ -520,9 +577,13 @@ private:
   std::deque<std::weak_ptr<Kernel>> waiting_;
   std::set<Shader> launched_;
   std::vector<thread_t> threads_;
-  size_t idle_ = 0;
+  size_t free_ = 0;
   unsigned most_;
   bool stop_ = false;
+  std::mutex idle_lock_; // taken last
+  std::deque<std::pair<uint64_t, std::shared_ptr<Kernel>>> idle_; // the longest first
+  uint64_t clock_ = 0;
+  size_t most_idle_;
 };
 
 } // namespace dxmt

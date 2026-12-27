@@ -41,10 +41,11 @@ tests['ray-launch'] = cxx + ['-std=c++17', here / 'ray_launch_test.cpp', '-x', '
 if len(sys.argv) > 3:
     dxmt = Path(sys.argv[3]) / 'src'
     source = {n: (dxmt / 'd3d12' / n).read_text() for n in
-              ('d3d12_command_list.cpp', 'd3d12_command_queue.cpp', 'd3d12_command_encoder.hpp', 'd3d12_dxr.hpp')}
+              ('d3d12_command_list.cpp', 'd3d12_command_queue.cpp', 'd3d12_command_encoder.hpp', 'd3d12_device.hpp', 'd3d12_dxr.hpp')}
     code = source['d3d12_command_encoder.hpp']
     (out / 'ray-types.inc').write_text(
         cut(code, 'enum class EncoderType {', 'struct ClearEncoderData') + cut(code, 'struct RayVariant;', 'struct ResolveEncoderData') +
+        cut(source['d3d12_device.hpp'], 'struct RayPipeline {', 'class MTLD3D12ComputePipelineState') +
         cut(source['d3d12_dxr.hpp'], 'using RayKernel', 'bool BuildDXRKernel'))
     code = source['d3d12_command_list.cpp']
     (out / 'ray-list.inc').write_text(
