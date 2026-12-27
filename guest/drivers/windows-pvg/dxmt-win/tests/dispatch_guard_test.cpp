@@ -33,20 +33,23 @@ guard() {
   for (int again = 0; again < 2; again++) // a list can be executed twice
     for (uint32_t i = 0; i < kCount; i++)
       run_dxmt_dispatch_guard(reinterpret_cast<uint32_t *>(slots), i);
-  uint32_t refused = 0;
+  uint32_t refused = 0, unusual = 0;
   for (uint32_t i = 0; i < kCount; i++) {
     auto &size = kSizes[i];
     bool large = DispatchTooLarge(size[0], size[1], size[2]);
+    bool many = !large && DispatchUnusual(size[0], size[1], size[2]);
     refused += large;
+    unusual += many;
     for (int k = 0; k < 3; k++) {
-      assert(slots[i].refused[k] == (large ? size[k] : 0));
+      assert(slots[i].told[k] == (large || many ? size[k] : 0));
       // An empty dispatch may keep its odd counts or not, it runs nothing.
       assert(large ? !slots[i].groups[k] : slots[i].groups[k] == size[k] || !(size[0] && size[1] && size[2]));
     }
     assert(slots[i].source == (uint64_t)size);
-    assert((uint64_t)slots[i].groups[0] * slots[i].groups[1] * slots[i].groups[2] <= kMostDispatchTotal);
+    assert(std::all_of(slots[i].groups, slots[i].groups + 3, [](uint32_t n) { return n <= kMostDispatchGroups; }));
   }
-  assert(refused == 12 && !slots[kCount].groups[0] && !slots[kCount].refused[0]);
+  // All of Direct3D's sizes run, however many groups that is.
+  assert(refused == 8 && unusual == 4 && !slots[kCount].groups[0] && !slots[kCount].told[0]);
 }
 
 // Commands of root constant and size, as with a count buffer.
@@ -65,14 +68,14 @@ expand(uint32_t mode, uint32_t limit) {
   for (uint32_t i = 0; i < kCount; i++) {
     auto &s = kSizes[i];
     bool empty = !s[0] || !s[1] || !s[2];
-    bool large = mode == 1 ? !empty && ((uint64_t)s[0] * s[1] > 1u << 30 || (unsigned __int128)s[0] * s[1] * s[2] > 1u << 30)
-                           : DispatchTooLarge(s[0], s[1], s[2]);
+    bool large = mode == 1 ? RaysTooLarge(s[0], s[1], s[2]) : DispatchTooLarge(s[0], s[1], s[2]);
+    bool many = mode == 2 && !large && DispatchUnusual(s[0], s[1], s[2]);
     bool runs = i < limit && !large && !empty;
     uint32_t want[3] = {mode == 1 ? (s[0] + 15) / 16 : s[0], mode == 1 ? (s[1] + 3) / 4 : s[1], s[2]};
     for (int k = 0; k < 3; k++)
       assert(draws[3 * i + k] == (runs ? want[k] : 0));
     assert(roots[i] == (runs ? args[4 * i] : 0));
-    any |= i < limit && large;
+    any |= i < limit && (large || many);
   }
   auto *note = &draws[3 * kCount];
   assert(any == (note[0] && note[1] && note[2]));
@@ -83,6 +86,9 @@ expand(uint32_t mode, uint32_t limit) {
 
 int
 main(int argc, char **argv) {
+  assert(RaysTooLarge(1u << 16, 1u << 15, 1) && !RaysTooLarge(1u << 15, 1u << 15, 1) && RaysTooLarge(1u << 15, 1u << 15, 2));
+  // No rays at all is not too many, whatever the other sides say.
+  assert(!RaysTooLarge(~0u, ~0u, 0) && !RaysTooLarge(~0u, 0, 1) && RaysTooLarge(~0u, ~0u, ~0u));
   guard();
   for (uint32_t limit : {0u, 5u, kCount, 1000u}) {
     expand(1, limit);

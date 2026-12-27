@@ -9,22 +9,37 @@
 
 namespace dxmt {
 
-// Direct3D's limit of thread groups in a dimension, and ours for all of them.
+// Direct3D's limits: thread groups in a dimension, rays of a DispatchRays.
 constexpr uint32_t kMostDispatchGroups = 65535;
-constexpr uint64_t kMostDispatchTotal = 1u << 24;
+constexpr uint64_t kMostRays = 1u << 30;
+// More groups than this together are allowed, but said once in the log.
+constexpr uint64_t kUsualDispatchTotal = 1u << 24;
 
 inline bool
 DispatchTooLarge(uint32_t x, uint32_t y, uint32_t z) {
   if (!x || !y || !z)
     return false;
-  return x > kMostDispatchGroups || y > kMostDispatchGroups || z > kMostDispatchGroups ||
-         uint64_t(x) * y * z > kMostDispatchTotal;
+  return x > kMostDispatchGroups || y > kMostDispatchGroups || z > kMostDispatchGroups;
+}
+
+// Of a dispatch that is not too large.
+inline bool
+DispatchUnusual(uint32_t x, uint32_t y, uint32_t z) {
+  return uint64_t(x) * y * z > kUsualDispatchTotal;
+}
+
+inline bool
+RaysTooLarge(uint32_t width, uint32_t height, uint32_t depth) {
+  if (!width || !height || !depth)
+    return false;
+  uint64_t plane = uint64_t(width) * height;
+  return plane > kMostRays || plane * depth > kMostRays;
 }
 
 struct DispatchGuardSlot {
   uint64_t source; // GPU address of the application's counts
   uint32_t groups[3];
-  uint32_t refused[3];
+  uint32_t told[3]; // for the log
 };
 static_assert(sizeof(DispatchGuardSlot) == 32 && offsetof(DispatchGuardSlot, groups) == 8);
 
@@ -34,7 +49,7 @@ constexpr uint32_t kDispatchGuardSlots = 32;
 // A recorded dispatch whose counts the GPU checks: looked at once the GPU is
 // done with the list, when its allocator is reset.
 struct DispatchGuardNote {
-  const uint32_t *refused;
+  const uint32_t *told;
   uint64_t shader;
   bool rays;
 };

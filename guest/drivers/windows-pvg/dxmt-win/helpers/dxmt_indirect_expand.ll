@@ -7,8 +7,9 @@
 ; instances, a dispatch of no groups), and copies the command's root
 ; constants and root descriptors into its own copy of the root arguments.
 ; A dispatch or rays over the limits of dxmt_dispatch_guard.ll run nothing.
-; Three words behind the last command's arguments then hold the size refused,
-; for the log.
+; Three words behind the last command's arguments then hold its size for the
+; log, or that of a dispatch with very many groups. Of several such commands
+; one is told, and the three words may be from different ones.
 ; Our own helper (not one of DXMT's), written as AIR so air2metallib builds
 ; it with no Metal compiler; the D3D12 command list encodes the draws.
 ;
@@ -90,17 +91,18 @@ dimensions:
   %all_ok = icmp ule i64 %xyz, 16777216
   %xy_ok = and i1 %x_ok, %y_ok
   %sides_ok = and i1 %xy_ok, %z_ok
-  %groups_ok = and i1 %sides_ok, %all_ok
-  %max_ok = select i1 %rays, i1 %rays_ok, i1 %groups_ok
+  %usual = and i1 %sides_ok, %all_ok
+  %max_ok = select i1 %rays, i1 %rays_ok, i1 %sides_ok
+  %quiet = select i1 %rays, i1 %rays_ok, i1 %usual
   %has_x = icmp ne i32 %x, 0
   %has_y = icmp ne i32 %y, 0
   %has_z = icmp ne i32 %z, 0
   %has_xy = and i1 %has_x, %has_y
   %not_empty = and i1 %has_xy, %has_z
   %limit = and i1 %max_ok, %not_empty
-  %too_large = xor i1 %max_ok, true
-  %refused = and i1 %too_large, %not_empty
-  br i1 %refused, label %note, label %checked
+  %loud = xor i1 %quiet, true
+  %tell = and i1 %loud, %not_empty
+  br i1 %tell, label %note, label %checked
 
 note:
   %all_words = mul i32 %max, %draw_words
@@ -114,7 +116,7 @@ note:
   br label %checked
 
 checked:
-  %ok = phi i1 [ true, %have_count ], [ %limit, %dimensions ], [ false, %note ]
+  %ok = phi i1 [ true, %have_count ], [ %limit, %dimensions ], [ %limit, %note ]
   %valid = and i1 %ok, %active
   br label %draw_head
 

@@ -5,16 +5,17 @@
 ; in a dimension is outside Direct3D's limits, and on this GPU a dispatch with
 ; a count such as a stray colour or address does not end: macOS stops it
 ; neither with an error nor after a time. Such a dispatch gets no groups, and
-; its counts are left for the log. The second limit, on all groups together,
-; catches three stray 16-bit numbers. d3d12_command_list_dispatch_guard.inc
-; places it, pvg_dispatch_guard.hpp has the same limits for the CPU.
+; its counts are left for the log. So are those of one with more than 2^24
+; groups together: Direct3D allows it, so it runs, but three stray 16-bit
+; numbers look like that. d3d12_command_list_dispatch_guard.inc places it,
+; pvg_dispatch_guard.hpp has the same limits for the CPU.
 ; Our own helper (not one of DXMT's), written as AIR so air2metallib builds it
 ; with no Metal compiler.
 ;
 ; slots, 8 uint32 words for each dispatch:
 ;   0, 1  GPU address of the application's three counts
 ;   2..4  the counts to dispatch, all zero when refused
-;   5..7  the refused counts, else zero
+;   5..7  the counts when refused or very many, else zero
 source_filename = "ruxn_helpers"
 target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
 target triple = "air64-apple-macosx15.0.0"
@@ -49,16 +50,16 @@ entry:
   %xy = mul i64 %x64, %y64
   %xyz = mul i64 %xy, %z64
   %all_ok = icmp ule i64 %xyz, 16777216
-  %in_limits = and i1 %sides_ok, %all_ok
+  %usual = and i1 %sides_ok, %all_ok
   %no_x = icmp eq i32 %x, 0
   %no_y = icmp eq i32 %y, 0
   %no_z = icmp eq i32 %z, 0
   %no_xy = or i1 %no_x, %no_y
   %empty = or i1 %no_xy, %no_z
-  %fine = or i1 %in_limits, %empty
-  %out_x = select i1 %in_limits, i32 %x, i32 0
-  %out_y = select i1 %in_limits, i32 %y, i32 0
-  %out_z = select i1 %in_limits, i32 %z, i32 0
+  %fine = or i1 %usual, %empty
+  %out_x = select i1 %sides_ok, i32 %x, i32 0
+  %out_y = select i1 %sides_ok, i32 %y, i32 0
+  %out_z = select i1 %sides_ok, i32 %z, i32 0
   %log_x = select i1 %fine, i32 0, i32 %x
   %log_y = select i1 %fine, i32 0, i32 %y
   %log_z = select i1 %fine, i32 0, i32 %z

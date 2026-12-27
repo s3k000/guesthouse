@@ -5,8 +5,9 @@
 // The driver's two guards against GPU work without an end. All work here ends
 // by itself within seconds, also when a guard fails.
 //   counts   ExecuteIndirect with sizes the GPU copied. More than 65535 groups
-//            in a dimension or 2^24 together must run nothing, all others
-//            every group, checked one by one and many after one barrier.
+//            in a dimension must run nothing, all others every group, also
+//            more than 2^24 together. With a barrier after each, and then
+//            without one between them.
 //   submit   4 s of work with RUXN_GPU_LOSS_MS=1000. The program goes on
 //            submitting, so one of its calls tells the runtime of the loss.
 //   wait     the same, but the program only waits for its fence. The runtime
@@ -119,14 +120,14 @@ static int upload(const void *data, UINT bytes, ID3D12Resource **out)
 
 static BOOL refused(const UINT g[3])
 {
-	return g[0] > 65535 || g[1] > 65535 || g[2] > 65535 || (UINT64)g[0] * g[1] * g[2] > 1u << 24;
+	return g[0] > 65535 || g[1] > 65535 || g[2] > 65535;
 }
 
 static int counts(void)
 {
 	static const UINT args[][3] = {
 		{ 8, 1, 1 }, { 65536, 1, 1 }, { 4, 1, 1 }, { 4096, 4097, 1 }, { 65535, 1, 1 }, { 0, 5, 5 }, { 3, 5, 7 },
-		{ 1, 65536, 1 }, { 1, 1, 65536 }, { 256, 256, 256 }, { 2, 1, 1 }, { 256, 257, 256 },
+		{ 1, 65536, 1 }, { 1, 1, 65536 }, { 256, 3, 5 }, { 2, 1, 1 }, { 65537, 2, 1 },
 	};
 	enum { CASES = sizeof(args) / sizeof(args[0]), COUNTED = 2 * CASES };
 	static const UINT limits[2] = { 2, 3 };
@@ -150,7 +151,7 @@ static int counts(void)
 	ID3D12GraphicsCommandList_CopyBufferRegion(cl, indirect, 0, up, 0, bytes);
 	util_transition(cl, indirect, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
 	bind(cl, add);
-	for (UINT i = 0; i < 2 * CASES; i++) {	// first with a barrier for each, then all after one
+	for (UINT i = 0; i < 2 * CASES; i++) {	// first with a barrier after each, then without
 		constants(cl, i, 0);
 		ID3D12GraphicsCommandList_ExecuteIndirect(cl, sig, 1, indirect, (i % CASES) * 12, NULL, 0);
 		if (i < CASES)
@@ -171,7 +172,7 @@ static int counts(void)
 
 		bad += seen[i] != want;
 		printf("%s %s %u x %u x %u: %u groups ran, expected %u\n", seen[i] == want ? "ok  " : "FAIL",
-		       i < CASES ? "alone " : "shared", g[0], g[1], g[2], seen[i], want);
+		       i < CASES ? "barrier   " : "no barrier", g[0], g[1], g[2], seen[i], want);
 	}
 	for (UINT i = 0; i < 2; i++) {
 		UINT want = i ? 12 : 8;
@@ -182,7 +183,7 @@ static int counts(void)
 	}
 	// The driver logs what it refused when the allocator is reset.
 	CHECK("Reset", ID3D12CommandAllocator_Reset(alloc));
-	printf("%s: %u wrong. The driver's log names the refused sizes and the shader.\n", bad ? "FAIL" : "PASS", bad);
+	printf("%s: %u wrong. The driver's log names the refused sizes, once the large one, and the shader.\n", bad ? "FAIL" : "PASS", bad);
 	return bad ? 2 : 0;
 }
 

@@ -1,15 +1,22 @@
 diff --git a/src/d3d12/d3d12_command_allocator.cpp b/src/d3d12/d3d12_command_allocator.cpp
-index dfa9b4a..04aeb39 100644
+index dfa9b4a..f7fda23 100644
 --- a/src/d3d12/d3d12_command_allocator.cpp
 +++ b/src/d3d12/d3d12_command_allocator.cpp
-@@ -133,11 +133,31 @@ MTLD3D12CommandAllocatorImpl::QueryInterface(REFIID riid, void **ppvObject) {
+@@ -133,11 +133,38 @@ MTLD3D12CommandAllocatorImpl::QueryInterface(REFIID riid, void **ppvObject) {
    return E_NOINTERFACE;
  }
 
-+// The 1st, 2nd, 4th, 8th ... of a process.
++// Left out: the 1st, 2nd, 4th, 8th ... of a process. Very many groups: the 1st.
 +void
-+LogRefusedDispatch(uint32_t x, uint32_t y, uint32_t z, uint64_t shader, bool rays) {
++LogLargeDispatch(uint32_t x, uint32_t y, uint32_t z, uint64_t shader, bool rays) {
 +  static std::atomic<uint32_t> times = 0;
++  static std::atomic<bool> unusual = false;
++  if (rays ? !RaysTooLarge(x, y, z) : !DispatchTooLarge(x, y, z)) {
++    if (!rays && DispatchUnusual(x, y, z) && !unusual.exchange(true))
++      WARN("a dispatch of ", x, " x ", y, " x ", z, " groups, compute shader 0x", std::hex, shader, std::dec,
++           ". It runs, but may take the GPU long");
++    return;
++  }
 +  uint32_t n = ++times;
 +  if (n & (n - 1))
 +    return;
@@ -25,17 +32,17 @@ index dfa9b4a..04aeb39 100644
    if (encoder_last)
      return E_FAIL;
 
-+  // The GPU is done with these lists: what it refused is known now.
++  // The GPU is done with these lists: what it found is known now.
 +  for (auto &note : guard_notes_)
-+    if (note.refused[0])
-+      LogRefusedDispatch(note.refused[0], note.refused[1], note.refused[2], note.shader, note.rays);
++    if (note.told[0])
++      LogLargeDispatch(note.told[0], note.told[1], note.told[2], note.shader, note.rays);
 +  guard_notes_.clear();
 +
    for (auto &encoder_list : encoder_lists_) {
      EncoderData *next = encoder_list.next;
      while (next) {
 diff --git a/src/d3d12/d3d12_command_allocator.hpp b/src/d3d12/d3d12_command_allocator.hpp
-index ea31c2f..0195e68 100644
+index ea31c2f..29a0f67 100644
 --- a/src/d3d12/d3d12_command_allocator.hpp
 +++ b/src/d3d12/d3d12_command_allocator.hpp
 @@ -22,6 +22,7 @@
@@ -50,7 +57,7 @@ index ea31c2f..0195e68 100644
    };
  };
 
-+void LogRefusedDispatch(uint32_t x, uint32_t y, uint32_t z, uint64_t shader, bool rays);
++void LogLargeDispatch(uint32_t x, uint32_t y, uint32_t z, uint64_t shader, bool rays);
 +
  class MTLD3D12CommandAllocatorImpl : public MTLD3D12Pageable<MTLD3D12CommandAllocator>
  #ifdef DXMT_PVG
@@ -69,25 +76,25 @@ index ea31c2f..0195e68 100644
    }
 
 +  void
-+  NoteGuard(const uint32_t *refused, uint64_t shader, bool rays) {
-+    guard_notes_.push_back({refused, shader, rays});
++  NoteGuard(const uint32_t *told, uint64_t shader, bool rays) {
++    guard_notes_.push_back({told, shader, rays});
 +  }
 +
    void *
    AllocateCPUHeap(size_t Length, size_t Alignment) {
      assert(Length < kCPUHeapSize);
 diff --git a/src/d3d12/d3d12_command_list.cpp b/src/d3d12/d3d12_command_list.cpp
-index d086fc6..0b50f96 100644
+index d086fc6..2fc813b 100644
 --- a/src/d3d12/d3d12_command_list.cpp
 +++ b/src/d3d12/d3d12_command_list.cpp
 @@ -1201,6 +1201,10 @@ public:
 
    void STDMETHODCALLTYPE
    Dispatch(UINT X, UINT Y, UINT Z) {
-+    if (DispatchTooLarge(X, Y, Z)) {
-+      LogRefusedDispatch(X, Y, Z, pso_compute_ ? pso_compute_->shader_id : 0, false);
++    if (DispatchTooLarge(X, Y, Z) || DispatchUnusual(X, Y, Z))
++      LogLargeDispatch(X, Y, Z, pso_compute_ ? pso_compute_->shader_id : 0, false);
++    if (DispatchTooLarge(X, Y, Z))
 +      return;
-+    }
      if (!PreDispatch())
        return;
 
@@ -121,13 +128,13 @@ index d086fc6..0b50f96 100644
                                  : 0;
 -    auto [DrawPtr, DrawOffset] = allocator_->AllocateGPUHeap(sizeof(uint32_t) * sig->DrawWords * MaxCommandCount, 16);
 -    (void)DrawPtr;
-+    // Behind the commands of a dispatch: the size the kernel refused.
++    // Behind the commands of a dispatch: a size the kernel has for the log.
 +    size_t draw_words = size_t(sig->DrawWords) * MaxCommandCount;
 +    auto [DrawPtr, DrawOffset] = allocator_->AllocateGPUHeap(sizeof(uint32_t) * (draw_words + (dispatch ? 3 : 0)), 16);
 +    if (dispatch) {
-+      auto refused = static_cast<uint32_t *>(DrawPtr) + draw_words;
-+      memset(refused, 0, 3 * sizeof(uint32_t));
-+      allocator_->NoteGuard(refused, pso_compute_ ? pso_compute_->shader_id : 0, rays);
++      auto told = static_cast<uint32_t *>(DrawPtr) + draw_words;
++      memset(told, 0, 3 * sizeof(uint32_t));
++      allocator_->NoteGuard(told, pso_compute_ ? pso_compute_->shader_id : 0, rays);
 +    }
      uint32_t param_words = 8 + 4 * (uint32_t)sig->ExpandOps.size();
      auto [ParamPtr, ParamOffset] = allocator_->AllocateGPUHeap(sizeof(uint32_t) * param_words, 16);
@@ -143,7 +150,7 @@ index d086fc6..0b50f96 100644
        params[9 + 4 * k] = sig->ExpandOps[k].DstWord;
 diff --git a/src/d3d12/d3d12_command_list_dispatch_guard.inc b/src/d3d12/d3d12_command_list_dispatch_guard.inc
 new file mode 100644
-index 0000000..6ade0a5
+index 0000000..88bcb07
 --- /dev/null
 +++ b/src/d3d12/d3d12_command_list_dispatch_guard.inc
 @@ -0,0 +1,62 @@
@@ -181,7 +188,7 @@ index 0000000..6ade0a5
 +      memset(slots, 0, sizeof(DispatchGuardSlot) * count);
 +      for (UINT i = 0; i < count; i++) {
 +        slots[i].source = address + ArgBufferOffset + uint64_t(first + i) * Stride;
-+        allocator_->NoteGuard(slots[i].refused, pso_compute_->shader_id, false);
++        allocator_->NoteGuard(slots[i].told, pso_compute_->shader_id, false);
 +      }
 +      auto &cmd_pso = allocator_->EncodeComputeCommand<wmtcmd_compute_setpso>();
 +      cmd_pso.type = WMTComputeCommandSetPSO;
@@ -210,18 +217,31 @@ index 0000000..6ade0a5
 +    }
 +  }
 diff --git a/src/d3d12/d3d12_command_list_dxr.inc b/src/d3d12/d3d12_command_list_dxr.inc
-index b0521b6..9309ed9 100644
+index b0521b6..459fb64 100644
 --- a/src/d3d12/d3d12_command_list_dxr.inc
 +++ b/src/d3d12/d3d12_command_list_dxr.inc
-@@ -142,6 +142,8 @@
-         desc->Height > (1u << 30) || desc->Depth > (1u << 30) ||
-         uint64_t(desc->Width) * desc->Height > (1u << 30) ||
-         uint64_t(desc->Width) * desc->Height * desc->Depth > (1u << 30)) {
-+      if (desc && uint64_t(desc->Width) * desc->Height > (1u << 30) / std::max(desc->Depth, 1u))
-+        LogRefusedDispatch(desc->Width, desc->Height, desc->Depth, 0, true);
+@@ -138,15 +138,17 @@
+   DispatchRays(const D3D12_DISPATCH_RAYS_DESC *desc) {
+     static_assert(offsetof(D3D12_DISPATCH_RAYS_DESC, Width) == 88);
+     if (!desc || !ray_pipeline_ || !rootsig_compute_ || !desc->RayGenerationShaderRecord.StartAddress ||
+-        desc->RayGenerationShaderRecord.SizeInBytes < 32 || desc->Width > (1u << 30) ||
+-        desc->Height > (1u << 30) || desc->Depth > (1u << 30) ||
+-        uint64_t(desc->Width) * desc->Height > (1u << 30) ||
+-        uint64_t(desc->Width) * desc->Height * desc->Depth > (1u << 30)) {
++        desc->RayGenerationShaderRecord.SizeInBytes < 32) {
        cmdlist_valid_ = false;
        return;
      }
+     if (!desc->Width || !desc->Height || !desc->Depth)
+       return;
++    if (RaysTooLarge(desc->Width, desc->Height, desc->Depth)) {
++      LogLargeDispatch(desc->Width, desc->Height, desc->Depth, 0, true);
++      cmdlist_valid_ = false;
++      return;
++    }
+     // Only the small API argument block is recorded. Shader tables remain
+     // GPU addresses and can still be changed by earlier GPU commands.
+     auto [Ptr, Offset] = allocator_->AllocateGPUHeap(sizeof(*desc), 16);
 diff --git a/src/d3d12/d3d12_device.cpp b/src/d3d12/d3d12_device.cpp
 index b8aa25e..6a919b4 100644
 --- a/src/d3d12/d3d12_device.cpp
