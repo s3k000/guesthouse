@@ -586,7 +586,7 @@ index ef39940..9a40ca0 100644
 +    bool buffer = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
 +    D3D12_RESOURCE_ALLOCATION_INFO info;
 +    GetResourceAllocationInfo(&info, 0, 1, &desc);
-+    UINT tiles = UINT((buffer ? desc.Width : info.SizeInBytes) + tile - 1) / tile;
++    UINT tiles = UINT(((buffer ? desc.Width : info.SizeInBytes) + tile - 1) / tile);
 +    if (TotalTileCount)
 +      *TotalTileCount = tiles;
 +    if (PackedMipInfo) {

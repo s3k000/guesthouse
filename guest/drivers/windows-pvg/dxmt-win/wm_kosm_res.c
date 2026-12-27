@@ -11,6 +11,8 @@
 
 #define PRIV_SLAB_BYTES		(16u << 20)
 #define MOST_PRIV_SLABS		128u
+// More than any Mac has. Sizes below can be rounded up without a wrap.
+#define WM_MOST_BYTES		(1ull << 40)
 _Static_assert(PRIV_SLAB_BYTES + 65536ull <= UINT32_MAX, "private slab offsets must fit in 32 bits");
 
 struct priv_block {
@@ -247,7 +249,7 @@ obj_handle_t wm_kosm_new_buffer(struct WMTBufferInfo *info, bool visibility_next
 	obj_handle_t h;
 	struct wm_kosm_obj *k;
 
-	if (info->memory.ptr)
+	if (info->memory.ptr || info->length > WM_MOST_BYTES)
 		return 0;
 	if (want_priv) {
 		uint32_t bid = 0, hid = 0;

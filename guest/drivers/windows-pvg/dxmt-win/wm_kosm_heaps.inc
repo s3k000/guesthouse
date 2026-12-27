@@ -321,9 +321,8 @@ again:
 struct WMTSizeAndAlign wm_kosm_heap_buf_size_align(uint64_t length, enum WMTResourceOptions options)
 {
 	struct WMTSizeAndAlign sa;
-	uint64_t aligned = align_up(length ? length : 256, 256);
 
-	sa.size = aligned;
+	sa.size = length > WM_MOST_BYTES ? WM_TEX_NONE : align_up(length ? length : 256, 256);
 	sa.align = (options & WMTResourceRuxnGpuAddress64K) ? 65536u : 4096u;
 	sa.reserved = 0;
 	return sa;
@@ -368,6 +367,8 @@ obj_handle_t wm_kosm_new_heap(const struct WMTHeapInfo *info)
 	obj_handle_t h;
 	struct wm_kosm_obj *k;
 
+	if (size > WM_MOST_BYTES)
+		return 0;
 	if (is_priv) {
 		uint64_t req_align = size >= (4ull << 20) ? (4ull << 20) : (64ull << 10);
 		uint32_t hid = 0;

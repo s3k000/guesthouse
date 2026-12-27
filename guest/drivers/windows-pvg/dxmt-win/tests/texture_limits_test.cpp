@@ -21,5 +21,13 @@ int main() {
   assert(!TextureInLimits(3, 2049, 1, 1, 1) && !TextureInLimits(3, 1, 2049, 1, 1) && !TextureInLimits(3, 1, 1, 2049, 1));
   assert(!TextureInLimits(2, 0, 1, 1, 1) && !TextureInLimits(2, 1, 0, 1, 1) && !TextureInLimits(2, 1, 1, 0, 1));
   assert(!TextureInLimits(0, 1, 1, 1, 1) && !TextureInLimits(4, 1, 1, 1, 1) && !TextureInLimits(~0u, 1, 1, 1, 1));
+
+  using dxmt::BufferInLimits;
+  using dxmt::FitsHeap;
+  assert(BufferInLimits(1) && BufferInLimits(5ull << 30) && !BufferInLimits(~0ull) && !BufferInLimits(~0ull - 65535));
+  assert(FitsHeap(65536, 0, 65536) && FitsHeap(65536, 65536, 131072) && FitsHeap(5ull << 30, 0, 5ull << 30));
+  assert(!FitsHeap(65537, 0, 65536) && !FitsHeap(65536, 1, 65536) && !FitsHeap(1, 65537, 65536));
+  // Their sum is 0.
+  assert(!FitsHeap(65536, ~0ull - 65535, 65536) && !FitsHeap(~0ull - 65535, 65536, 1ull << 32));
   puts("texture_limits_test: PASS");
 }
