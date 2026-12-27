@@ -195,11 +195,10 @@ static BOOL execute_tiles(UMD12_COMMAND_QUEUE *q, UMD12_RESOURCE *r, const struc
 	c->submissions++;
 	c->last = umd12_async_mark(q);
 	if (!c->last) {
-		UINT64 before = q->internal_value;
+		BOOL done = umd12_queue_drain(q);
 
-		umd12_queue_drain(q);
 		c->last = q->internal_value;
-		if (c->last == before || ID3D12Fence_GetCompletedValue(q->internal_fence) < c->last) {
+		if (!done) {
 			c->failed = TRUE;
 			return FALSE;
 		}

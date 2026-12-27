@@ -56,14 +56,17 @@
 //    still works on, and a job that is only slow would find other counts and
 //    addresses there and may then never end. Windows gives the fences of a
 //    removed device the value of all ones. The completer has the report made
-//    by the next DDI call or by a thread of the runtime (umd12_inner.c);
+//    by the next DDI call or by a thread of the runtime (umd12_loss.c);
 //  - a CPU signal fails: said, retried at the next wake (the context's later
 //    packets wait until it succeeds: the only case that can hold a fence);
 //  - the process ends: the threads end with it and dxgkrnl destroys the
 //    context and the fence; nothing outside the process waited on them;
-//  - queue destruction: the queue is drained first (umd12_device.c), then
-//    the completer signals everything and ends, then the fence goes. After a
-//    loss it is raised as far as it goes, or the context could not end.
+//  - queue destruction: the queue is drained first (umd12_queue_end), then
+//    the completer signals everything and ends, then the fence goes. With
+//    unfinished marks this file never raises the fence: the program's own
+//    signals behind them would pass. Windows raises it with the other fences
+//    of a removed device. Should it not, the context and the fence are left
+//    to the end of the process.
 // Bound: at most ASYNC_MOST_MARKS marks of a queue not yet completed; the
 // next submit waits for the oldest (frame stats "bound waits", "bound wait
 // us").
@@ -107,6 +110,7 @@
 #define ASYNC_START_MS		8000	// for the completer's first signal
 #define ASYNC_LOOK_MS		500	// how often a wait looks whether the GPU still gets on
 #define ASYNC_STOP_MS		8000
+#define ASYNC_REMOVED_MS	1000	// for Windows to raise the fences of a removed device
 
 BOOL umd12_async_on;
 
@@ -127,6 +131,7 @@ struct umd12_async {
 	HANDLE thread;
 	volatile LONG stop;
 	volatile LONG trial_ok;
+	const volatile UINT64 *fence_value;	// the kernel's fence as the CPU reads it
 	volatile LONG lost;		// work of this queue does not end
 	LONG signal_failures;
 	LONG64 marks, bound_waits;
@@ -202,6 +207,7 @@ static DWORD WINAPI completer(void *arg)
 {
 	struct umd12_async *a = arg;
 	ID3D12Fence *inner = a->q->internal_fence;
+	HANDLE either[2] = { a->done, a->wake };
 	UINT64 signalled = 0, asked = 0;
 	BOOL lost = FALSE;
 	HRESULT hr;
@@ -212,6 +218,9 @@ static DWORD WINAPI completer(void *arg)
 		return 0;
 	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 	for (;;) {
+		// Asked before the fence: the queue stops after its drain, so
+		// what is not done then never will be.
+		BOOL stop = InterlockedCompareExchange(&a->stop, 0, 0);
 		UINT64 issued = (UINT64)InterlockedCompareExchange64(&a->issued, 0, 0);
 		UINT64 done = ID3D12Fence_GetCompletedValue(inner);
 		LARGE_INTEGER before;
@@ -235,6 +244,8 @@ static DWORD WINAPI completer(void *arg)
 			if (hr == D3DDDIERR_DEVICEREMOVED || hr == DXGI_ERROR_DEVICE_REMOVED)
 				goto lost;
 			if (FAILED(hr)) {
+				if (stop)
+					goto stop;
 				// Again after a pause, not in a spin.
 				WaitForSingleObject(a->wake, 1);
 				break;
@@ -254,22 +265,24 @@ static DWORD WINAPI completer(void *arg)
 			InterlockedExchange64(&a->signalled, (LONG64)signalled);
 			break;
 		case UMD12_ASYNC_IDLE:
-			if (a->stop) {
-				release_pending_writes(a, ~0ull);
-				return 0;
-			}
+			if (stop)
+				goto stop;
 			WaitForSingleObject(a->wake, INFINITE);
 			break;
 		case UMD12_ASYNC_WAIT:
+			// The queue goes and all of this with it.
+			if (stop)
+				goto stop;
 			// Once for each value: a registration stays until it is reached.
 			if (asked <= signalled) {
 				if (FAILED(ID3D12Fence_SetEventOnCompletion(inner, signalled + 1, a->done))) {
 					WaitForSingleObject(a->wake, 1);
+					lost = umd12_inner_gpu_lost(a->q->dev);
 					break;
 				}
 				asked = signalled + 1;
 			}
-			if (WaitForSingleObject(a->done, ASYNC_LOOK_MS) != WAIT_OBJECT_0)
+			if (WaitForMultipleObjects(2, either, FALSE, ASYNC_LOOK_MS) != WAIT_OBJECT_0)
 				lost = umd12_inner_gpu_lost(a->q->dev);
 			break;
 		case UMD12_ASYNC_LOST:
@@ -286,6 +299,9 @@ lost:
 			return 0;
 		}
 	}
+stop:
+	release_pending_writes(a, ~0ull);
+	return 0;
 }
 
 static void forget(struct umd12_async *a)
@@ -364,8 +380,10 @@ void umd12_async_queue_start(UMD12_COMMAND_QUEUE *q)
 	so.Info.Type = D3DDDI_MONITORED_FENCE;
 	so.Info.MonitoredFence.InitialFenceValue = 0;
 	hr = kt->pfnCreateSynchronizationObject2Cb(runtime_of(q), &so);
-	if (SUCCEEDED(hr))
+	if (SUCCEEDED(hr)) {
 		a->fence = so.hSyncObject;
+		a->fence_value = so.Info.MonitoredFence.FenceValueCPUVirtualAddress;
+	}
 	a->wake = CreateEventW(NULL, FALSE, FALSE, NULL);
 	a->done = CreateEventW(NULL, FALSE, FALSE, NULL);
 	a->room = CreateEventW(NULL, FALSE, FALSE, NULL);
@@ -380,6 +398,8 @@ void umd12_async_queue_start(UMD12_COMMAND_QUEUE *q)
 	a->thread = CreateThread(NULL, 0, completer, a, 0, NULL);
 	if (!a->thread || WaitForSingleObject(a->ready, ASYNC_START_MS) != WAIT_OBJECT_0 || !a->trial_ok) {
 		umd_logf("umd12 async: the completer could not signal the fence; the queue drains after every submit");
+		InterlockedExchange(&a->stop, 1);
+		SetEvent(a->wake);
 		if (a->thread && WaitForSingleObject(a->thread, ASYNC_START_MS) != WAIT_OBJECT_0)
 			return;	// still running: a is left to it
 		forget(a);
@@ -396,6 +416,19 @@ void umd12_async_queue_start(UMD12_COMMAND_QUEUE *q)
 	}
 	umd_logf("umd12 async: queue %X completes its fences on its own (at most %u marks outstanding)",
 		 (ULONG64)(ULONG_PTR)q, (ULONG64)ASYNC_MOST_MARKS);
+}
+
+// Has Windows raised the fence past every mark, as it does for a removed device?
+static BOOL marks_released(struct umd12_async *a)
+{
+	UINT waited;
+
+	for (waited = 0; a->fence_value && waited < ASYNC_REMOVED_MS; waited += 10) {
+		if (*a->fence_value > (UINT64)a->issued)
+			return TRUE;
+		Sleep(10);
+	}
+	return FALSE;
 }
 
 // At queue destruction, after its drain and before its kernel context goes.
@@ -419,10 +452,12 @@ void umd12_async_queue_stop(UMD12_COMMAND_QUEUE *q)
 		return;
 	}
 	release_pending_writes(a, ~0ull);
-	// The program has destroyed the queue of a device it knows is removed.
-	// Its context still waits for values the GPU will not reach.
-	if (a->lost)
-		kernel_signal(a, ~0ull - 1);
+	if (a->signalled < a->issued && !marks_released(a)) {
+		umd_logf("umd12 async: queue %X goes with unfinished work; its kernel context stays until the process "
+			 "ends", (ULONG64)(ULONG_PTR)q);
+		q->kernel_ctx = NULL;
+		a->fence = 0;
+	}
 	forget(a);
 }
 
@@ -467,17 +502,21 @@ BOOL umd12_async_wait(UMD12_COMMAND_QUEUE *q, UINT64 value, HANDLE event)
 	done = ID3D12Fence_GetCompletedValue(q->internal_fence);
 	if (done >= value)
 		return done != ~0ull;	// device removed
-	if (!event || FAILED(ID3D12Fence_SetEventOnCompletion(q->internal_fence, value, event)))
-		return FALSE;
-	// An older registration can signal late, so the fence decides.
+	if (event && FAILED(ID3D12Fence_SetEventOnCompletion(q->internal_fence, value, event)))
+		event = NULL;
+	// An older registration can signal late, so the fence decides. Without an
+	// event it is asked again and again: that work goes on is no reason to
+	// give up on it.
 	for (;;) {
-		DWORD r = WaitForSingleObject(event, ASYNC_LOOK_MS);
+		DWORD r = event ? WaitForSingleObject(event, ASYNC_LOOK_MS) : WAIT_FAILED;
 
 		done = ID3D12Fence_GetCompletedValue(q->internal_fence);
 		if (done >= value)
 			return done != ~0ull;
-		if (r == WAIT_FAILED || umd12_inner_gpu_lost(q->dev))
+		if (umd12_inner_gpu_lost(q->dev))
 			return FALSE;
+		if (r == WAIT_FAILED)
+			Sleep(1);
 	}
 }
 
