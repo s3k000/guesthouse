@@ -354,6 +354,34 @@ rasterizer through the same check. On Windows 11 build 26100 that one doesn't
 pass: it leaves out triangles smaller than a pixel behind a geometry shader and
 doesn't keep the order of ordered views everywhere.
 
+## Check pixel shader memory writes under MSAA
+
+With a native airconv build, check the DXIL conversion on the CPU.
+
+    python3 dxmt-win/tests/check-msaa.py ROOT OUT
+
+For a Windows check build a standalone program with llvm-mingw. Use the
+matching DXMT DLLs beside it, or select `system` for the installed driver
+and `warp` for the software reference.
+
+    aarch64-w64-mingw32-clang -std=c11 -O2 -Wall -Wextra -Werror \
+        dxmt-win/tests/ps_uav.c -o ps_uav.exe -ld3d12 -ld3d11 -ld3dcompiler -ldxgi -ldxguid
+    ps_uav.exe dxmt 11
+    ps_uav.exe dxmt 12
+
+The test counts increments for each of 4096 pixels. A pixel shader under
+4x MSAA should increment once per pixel, including with a partial sample
+mask or sample zero rejected by early depth testing. A shader reading
+`SV_SampleIndex` should increment four times under full coverage.
+
+On Apple GPUs the first covered sample performs the memory writes.
+An atomic's original value is available to that sample. Other samples
+cannot recover it for subsequent color calculations. Rasterizer ordered
+views retain the separate ordering restriction on multisampled targets.
+Clipping a triangle at the viewport or a depth boundary can also split
+coverage into two fragments and produce an extra write on the cut. This
+test keeps the triangle within the clip volume.
+
 ## Checking D3D12 logic operations
 
 Build DXMT and winemetal together when changing the pipeline interface.
