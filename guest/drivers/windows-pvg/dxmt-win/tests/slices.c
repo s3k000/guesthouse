@@ -63,7 +63,7 @@ static int copy(struct ctx *c, const char *what, D3D12_RESOURCE_DIMENSION dim, D
 	if (texture(c, dim, sf, side, layers, levels, 0, D3D12_RESOURCE_STATE_COPY_DEST, &src) ||
 	    texture(c, dim, df, side, layers, levels, 0, D3D12_RESOURCE_STATE_COPY_DEST, &dst))
 		return 1;
-	struct layout l = layout(c, src, 1);
+	struct layout l = layout(c, src, 1), k = layout(c, dst, 1);	// each in its own format
 	if (util_buffer(c, &util_upload_heap, l.size, 0, D3D12_RESOURCE_STATE_GENERIC_READ, &up) ||
 	    util_buffer(c, &util_readback_heap, l.size, 0, D3D12_RESOURCE_STATE_COPY_DEST, &back) ||
 	    util_list(c, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, &list))
@@ -88,7 +88,7 @@ static int copy(struct ctx *c, const char *what, D3D12_RESOURCE_DIMENSION dim, D
 		util_transition(list, src, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
 		ID3D12GraphicsCommandList_CopyResource(list, dst, src);
 		util_transition(list, dst, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
-		between(list, dst, back, &l, FALSE);
+		between(list, dst, back, &k, FALSE);
 		if (util_run(c, list))
 			return 1;
 	}
