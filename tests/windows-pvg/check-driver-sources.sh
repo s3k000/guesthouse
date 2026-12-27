@@ -60,7 +60,7 @@ for name in stage stall; do
 done
 cc -std=c11 -Wall -Wextra -Werror "$drv/dxmt-win/tests/tex_size_test.c" -o "$work/tex-size"
 "$work/tex-size" "$drv/dxmt-win/tests/tex_sizes_m6.txt"
-for name in texture_limits dxr_ranges; do
+for name in texture_limits dxr_ranges dxr_kernels; do
 	c++ -std=c++17 -Wall -Wextra -Werror "$drv/dxmt-win/tests/${name}_test.cpp" -o "$work/$name"
 	"$work/$name"
 done

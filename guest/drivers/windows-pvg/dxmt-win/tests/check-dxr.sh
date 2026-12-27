@@ -16,7 +16,7 @@ for name in plan wire rdat association; do
         -I"$tests/.." -I"$tests/../../ruxnwddm" "$tests/dxr_${name}_test.c" -o "$out/$name"
     "$out/$name"
 done
-for name in prepare ranges; do
+for name in prepare ranges kernels; do
     "$cxx" -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined \
         "$tests/dxr_${name}_test.cpp" -o "$out/$name"
     "$out/$name"

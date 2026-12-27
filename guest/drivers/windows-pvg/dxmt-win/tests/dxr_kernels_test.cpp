@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: MIT
+// usage: dxr_kernels_test                      threads, failures, sharing
+//        dxr_kernels_test IN FACTS SHADER OUT  what one shader's kernel is made of (raygen.py)
+#include "../pvg_dxr_kernels.hpp"
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <sstream>
+#include <atomic>
+#include <string>
+#include <thread>
+
+using namespace dxmt;
+
+// Counts who holds the device, as a pipeline does. It ends once, and not on a
+// thread of the kernels' own.
+static std::atomic<int> held;
+static thread_local bool ours;
+static std::atomic<int> misplaced;
+struct Pipeline {
+  int id = 0;
+  Pipeline() = default;
+  explicit Pipeline(int id) : id(id) { ++held; }
+  Pipeline(Pipeline &&o) noexcept : id(std::exchange(o.id, 0)) {}
+  Pipeline &
+  operator=(Pipeline &&o) noexcept {
+    std::swap(id, o.id);
+    return *this;
+  }
+  ~Pipeline() {
+    if (!id)
+      return;
+    --held;
+    if (ours)
+      ++misplaced;
+  }
+};
+using Kernels = DXRKernels<Pipeline>;
+
+static int failed;
+#define CHECK(x) ((x) ? (void)0 : (void)(failed++, printf("FAIL line %d: %s\n", __LINE__, #x)))
+
+enum : uint32_t {
+  Any = PVG_DXR_KIND(PVG_DXR_ANY_HIT), Closest = PVG_DXR_KIND(PVG_DXR_CLOSEST_HIT), Missed = PVG_DXR_KIND(PVG_DXR_MISS),
+  Call = PVG_DXR_KIND(PVG_DXR_CALLABLE)
+};
+
+static int
+reduce(char **argv) {
+  std::ifstream in(argv[1], std::ios::binary), facts(argv[2]);
+  std::vector<uint8_t> all((std::istreambuf_iterator<char>(in)), {});
+  pvg_dxr_pipeline h;
+  size_t at = 0;
+  auto read = [&](void *to, size_t size) {
+    if (all.size() - at < size)
+      exit(2);
+    if (size)
+      memcpy(to, &all[at], size);
+    at += size;
+  };
+  read(&h, sizeof(h));
+  DXRParts parts, one;
+  parts.depth = h.depth;
+  parts.flags = h.flags;
+  parts.shaders.resize(h.exports);
+  parts.bindings.resize(h.bindings);
+  read(parts.shaders.data(), h.exports * sizeof(pvg_dxr_export));
+  read(parts.bindings.data(), h.bindings * sizeof(pvg_dxr_binding));
+  std::vector<pvg_dxr_facts> known;
+  for (pvg_dxr_facts f; facts >> f.selector >> f.stage >> f.runs;)
+    known.push_back(f);
+  for (uint32_t i = 0, n; i < h.libraries; ++i) {
+    read(&n, 4);
+    auto l = std::make_shared<DXRLibrary>();
+    l->bytes.resize(n);
+    read(l->bytes.data(), n);
+    l->shaders = known;
+    l->sort();
+    parts.libraries.push_back(l);
+  }
+  auto only = uint32_t(strtoul(argv[3], nullptr, 10));
+  if (!parts.reduce(only, one))
+    return 1;
+  auto bytes = one.input(only);
+  std::ofstream(argv[4], std::ios::binary).write(reinterpret_cast<char *>(bytes.data()), bytes.size());
+  return 0;
+}
+
+static thread_local bool user;
+static std::atomic<int> builds, reads, running, most;
+static std::atomic<bool> failing, slow, gate;
+
+static bool
+build(Kernels::Kernel &k) {
+  ours = !user;
+  int now = ++running, old = most;
+  while (old < now && !most.compare_exchange_weak(old, now))
+    ;
+  while (gate)
+    std::this_thread::yield();
+  if (slow)
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  ++builds;
+  k.pipeline = Pipeline(int(k.only));
+  --running;
+  if (failing.exchange(false))
+    throw std::bad_alloc();
+  return k.only != 666;
+}
+
+// Test libraries are lists of facts.
+static bool
+read(DXRLibrary &l) {
+  ++reads;
+  l.shaders.resize(l.bytes.size() / sizeof(pvg_dxr_facts));
+  memcpy(l.shaders.data(), l.bytes.data(), l.bytes.size());
+  return !l.shaders.empty() && l.shaders[0].stage;
+}
+
+struct Object {
+  DXRParts parts;
+  void
+  add(Kernels &k, std::vector<pvg_dxr_facts> facts) {
+    auto l = k.library(facts.data(), facts.size() * sizeof(facts[0]));
+    parts.libraries.push_back(l);
+    for (auto &f : facts)
+      parts.shaders.push_back({uint32_t(parts.libraries.size() - 1), f.selector, f.selector});
+  }
+};
+
+static Object
+game(Kernels &k) {
+  Object o;
+  o.parts.depth = 1;
+  o.add(k, {{1, PVG_DXR_RAYGEN, Any | Closest | Missed}});
+  o.add(k, {{2, PVG_DXR_RAYGEN, Any | Missed}});
+  o.add(k, {{3, PVG_DXR_RAYGEN, 0}});
+  o.add(k, {{10, PVG_DXR_CLOSEST_HIT, Call}, {11, PVG_DXR_ANY_HIT, 0}});
+  o.add(k, {{20, PVG_DXR_MISS, 0}});
+  o.add(k, {{30, PVG_DXR_CALLABLE, 0}});
+  o.parts.bindings = {{0, 0, 0, 1, 0, 4}, {10, 1, 0, 1, 0, 1}, {1, 2, 0, 1, 0, 1}};
+  return o;
+}
+
+static void
+sharing() {
+  Kernels k(build, read);
+  const char root[] = "root", other[] = "tree";
+  auto a = game(k), b = game(k);
+  CHECK(reads == 6);
+  uint32_t nothing[3] = {};
+  CHECK(!k.library(nothing, sizeof(nothing)));
+  auto one = k.kernel(a.parts, 1, root, 4), two = k.kernel(a.parts, 2, root, 4), three = k.kernel(a.parts, 3, root, 4);
+  CHECK(one && two && three && one != two);
+  CHECK(k.kernel(b.parts, 1, root, 4) == one);
+  CHECK(k.kernel(a.parts, 1, other, 4) != one && k.kernel(a.parts, 1, root, 3) != one);
+  CHECK(!k.kernel(a.parts, 10, root, 4) && !k.kernel(a.parts, 99, root, 4));
+  CHECK(one->parts.shaders.size() == 5 && one->parts.libraries.size() == 4 && one->parts.bindings.size() == 3);
+  CHECK(two->parts.shaders.size() == 3 && two->parts.libraries.size() == 3 && two->parts.bindings.size() == 1);
+  CHECK(three->parts.shaders.size() == 1);
+  CHECK(k.kernel(a.parts, 0, root, 4)->parts == a.parts);
+  auto part = a.parts;
+  part.shaders.erase(part.shaders.begin()); // its library goes, too
+  auto rest = k.kernel(part, 0, root, 4);
+  CHECK(rest->parts.shaders.size() == 6 && rest->parts.libraries.size() == 5 && rest->parts.bindings.size() == 2);
+  part.shaders[0].source = 77;
+  CHECK(!k.kernel(part, 0, root, 4));
+
+  // One more material: only what can start closest-hit is another kernel.
+  b.add(k, {{12, PVG_DXR_CLOSEST_HIT, 0}});
+  CHECK(k.kernel(b.parts, 1, root, 4) != one);
+  CHECK(k.kernel(b.parts, 2, root, 4) == two && k.kernel(b.parts, 3, root, 4) == three);
+  // The same shaders, but one thing differs that no shader's code shows.
+  auto differs = [&](auto change) {
+    auto c = game(k);
+    change(c.parts);
+    return k.kernel(c.parts, 1, root, 4) != one;
+  };
+  CHECK(!differs([](DXRParts &) {}));
+  CHECK(differs([](DXRParts &p) { p.depth = 2; }));
+  CHECK(differs([](DXRParts &p) { p.flags = 0x100; }));
+  CHECK(differs([](DXRParts &p) { p.bindings[1].offset = 8; }));
+  CHECK(differs([](DXRParts &p) { p.bindings[0].count = 5; }));
+  CHECK(differs([](DXRParts &p) { p.shaders[3].selector = 13; }));
+  CHECK(differs([](DXRParts &p) { p.libraries.back() = std::make_shared<DXRLibrary>(*p.libraries.back()); }));
+
+  // A shader is known as launched in the next object, too.
+  CHECK(!k.wasLaunched(b.parts, 1));
+  k.launched(*one);
+  CHECK(k.wasLaunched(b.parts, 1) && !k.wasLaunched(b.parts, 2));
+
+  // Nothing is kept that nobody has.
+  std::weak_ptr<Kernels::Kernel> gone = two.shared();
+  two = {};
+  CHECK(gone.expired());
+}
+
+static void
+failures() {
+  Kernels k(build, read);
+  auto o = game(k);
+  o.add(k, {{666, PVG_DXR_RAYGEN, 0}});
+  auto bad = k.kernel(o.parts, 666, "", 0), good = k.kernel(o.parts, 1, "", 0);
+  builds = 0;
+  CHECK(!k.build(bad) && !k.ready(bad) && !k.build(bad) && builds == 2);
+  failing = true;
+  CHECK(!k.build(good));
+  CHECK(k.build(good) && k.build(good) && good->pipeline.id == 1 && builds == 4);
+  // By a thread: the launch tries it once more and hears the truth.
+  auto again = k.kernel(o.parts, 666, "x", 1);
+  k.ahead(again);
+  while (builds < 5)
+    std::this_thread::yield();
+  CHECK(!k.build(again) && builds == 6);
+}
+
+static void
+threads() {
+  slow = true;
+  builds = most = 0;
+  {
+    Kernels k(build, read, 3);
+    std::vector<std::thread> users;
+    std::atomic<int> wrong = 0;
+    for (int t = 0; t < 8; ++t)
+      users.emplace_back([&, t] {
+        user = true;
+        auto o = game(k);
+        for (int i = 0; i < 40; ++i) {
+          o.parts.flags = i;
+          for (uint32_t only = 1; only <= 3; ++only) {
+            auto kernel = k.kernel(o.parts, only, "r", 1);
+            if ((t + i) % 3)
+              k.ahead(kernel);
+            if (t % 2 && (!k.build(kernel) || kernel->pipeline.id != int(only)))
+              ++wrong;
+          }
+        }
+      });
+    for (auto &u : users)
+      u.join();
+    CHECK(!wrong);
+    // Never two threads for one kernel: the users hold them only for a moment,
+    // so it may be built again later, but not by all of them.
+    CHECK(builds >= 120);
+    CHECK(most <= 4 + 3);
+  }
+  slow = false;
+  CHECK(running == 0);
+
+  // One kernel wanted by many at once is built once.
+  Kernels k(build, read);
+  auto o = game(k);
+  auto kernel = k.kernel(o.parts, 1, "", 0);
+  builds = 0;
+  gate = true;
+  std::vector<std::thread> users;
+  for (int t = 0; t < 8; ++t)
+    users.emplace_back([&] {
+      user = true;
+      k.ahead(kernel);
+      CHECK(k.build(kernel));
+    });
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  gate = false;
+  for (auto &u : users)
+    u.join();
+  CHECK(builds == 1);
+}
+
+// An object goes while its kernels wait and are being built, and the device
+// right behind it: nothing is left then, and nothing waits for the rest.
+static void
+end() {
+  builds = 0;
+  gate = true;
+  std::thread later;
+  {
+    Kernels k(build, read, 2);
+    {
+      auto o = game(k);
+      std::vector<Kernels::Use> mine;
+      for (uint32_t i = 0; i < 50; ++i) {
+        o.parts.flags = 1000 + i;
+        mine.push_back(k.kernel(o.parts, 1, "", 0));
+        k.ahead(mine.back());
+      }
+      while (running < 2)
+        std::this_thread::yield();
+      later = std::thread([] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        gate = false;
+      });
+    }
+    CHECK(running == 0 && !held);
+  }
+  CHECK(builds <= 50);
+  later.join();
+  // Again and again, to meet every moment.
+  for (int i = 0; i < 300; ++i) {
+    Kernels k(build, read, 3);
+    auto o = game(k);
+    std::vector<Kernels::Use> mine;
+    for (uint32_t only = 1; only <= 3; ++only) {
+      mine.push_back(k.kernel(o.parts, only, "", 0));
+      k.ahead(mine.back());
+    }
+    if (i % 3 == 0)
+      CHECK(k.build(mine[1]));
+    mine.clear();
+    CHECK(running == 0 && !held);
+  }
+}
+
+int
+main(int argc, char **argv) {
+  if (argc == 5)
+    return reduce(argv);
+  user = true;
+  sharing();
+  failures();
+  threads();
+  end();
+  CHECK(!held && !misplaced);
+  printf("Ray tracing kernels: sharing, failures, threads and the end %s\n", failed ? "FAILED" : "passed");
+  return failed != 0;
+}
