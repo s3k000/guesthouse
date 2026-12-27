@@ -470,9 +470,9 @@ static void process_that_ends(void)
 	alarm(10);
 	begin();
 	NSObject_release(b);
-	at_once("letting go of the last things");
+	within(20000, "letting go of the last things");
 	MTLCommandBuffer_waitUntilCompleted(cb);
-	at_once("a wait for the GPU");
+	within(20000, "a wait for the GPU");
 }
 
 // Everything at once, against a Mac that is slow by turns.

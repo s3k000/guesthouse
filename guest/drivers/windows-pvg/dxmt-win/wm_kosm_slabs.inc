@@ -26,6 +26,14 @@ static void queue_retire(const struct retire_item *it)
 	retires[retire_count++] = *it;
 }
 
+// What goes while commands are recorded waits for the next commit. When those
+// were thrown away, nobody uses it: it need not wait for a commit that may not
+// come for long.
+static uint64_t still_after(uint64_t after)
+{
+	return after == next_commit_no + 1 && !wm_kosm_has_uncommitted_work() ? next_commit_no : after;
+}
+
 static bool region_free_now(uint32_t region, uint32_t serial)
 {
 	struct ruxnwddm_escape_kosm_region_free rf;
@@ -146,7 +154,7 @@ static void trim_slabs(uint64_t done)
 
 		if (!s->used || !s->empty_since)
 			continue;
-		if (done < s->empty_after || !destroys_read(&s->empty_told) ||
+		if (done < still_after(s->empty_after) || !destroys_read(&s->empty_told) ||
 		    (heap ? !pressure && now + 1 - s->empty_since < HEAP_IDLE_MS : count_slabs_kind(s->streams) <= 1) ||
 		    !region_free_now(s->region_id, s->region_serial)) {
 			slabs_empty = true;
@@ -176,6 +184,7 @@ static bool reap_retires(uint64_t done)
 			it.after_commit = wm_kosm_destroy_commit_no();
 			it.pending_heap = wm_kosm_has_uncommitted_work();
 		}
+		it.after_commit = still_after(it.after_commit);
 		bool now = it.after_commit <= done;
 
 		if (now && it.kind == RETIRE_ID)
@@ -204,7 +213,7 @@ void wm_kosm_reap(void)
 	uint64_t done = wm_kosm_completed();
 
 	// Until the earliest one completes, every entry would simply stay.
-	if ((done < retire_earliest || reap_retires(done)) && slabs_empty)
+	if ((done < still_after(retire_earliest) || reap_retires(done)) && slabs_empty)
 		trim_slabs(done);
 }
 

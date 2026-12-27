@@ -238,6 +238,15 @@ static void reap(void)
 	LeaveCriticalSection(&lock);
 }
 
+// Commands that go with the pool.
+static obj_handle_t recording(void)
+{
+	obj_handle_t pool = NSAutoreleasePool_alloc_init();
+
+	MTLCommandEncoder_endEncoding(MTLCommandBuffer_computeCommandEncoder(MTLCommandQueue_commandBuffer(queue), false));
+	return pool;
+}
+
 // The texture goes while commands are recorded, the bytes after those were
 // thrown away: no commit comes that the texture waited for.
 static void commands_thrown_away(void)
@@ -258,17 +267,22 @@ static void commands_thrown_away(void)
 		info.height = 1;
 		t = MTLBuffer_newTexture(bytes, &info, 0, 256);
 		check(t && mac_regions == regions + 1, "no texture over new memory");
-		obj_handle_t pool = NSAutoreleasePool_alloc_init();
+		obj_handle_t pool = recording();
+		unsigned gone = mac_destroyed;
 
-		MTLCommandEncoder_endEncoding(MTLCommandBuffer_computeCommandEncoder(MTLCommandQueue_commandBuffer(queue), false));
 		NSObject_release(t);
+		reap();
+		mac_check_quiet();
+		check(mac_destroyed == gone, "a texture went that commands being recorded may use");
 		NSObject_release(pool);
 		NSObject_release(bytes);
+		pool = recording();	// others, before anybody clears up
 		for (int i = 0; i < 3; i++) {
 			reap();
 			Sleep(300);
 		}
 		check(!mac_faults, "memory went before its texture");
+		NSObject_release(pool);
 		for (int i = 0; i < 4; i++) {
 			NSObject_release(commit(0));
 			mac_check_quiet();
@@ -276,6 +290,18 @@ static void commands_thrown_away(void)
 		}
 		check(mac_regions == regions, "memory not given back");
 	}
+	// Then much comes and goes without any commit, as while a level loads.
+	unsigned most = 0;
+	obj_handle_t pool = recording(), fence = MTLDevice_newFence(0);
+
+	NSObject_release(fence);
+	NSObject_release(pool);
+	for (int i = 0; i < 40; i++) {
+		NSObject_release(texture_over_bytes(5u << 20));
+		Sleep(100);
+		most = mac_regions > most ? mac_regions : most;
+	}
+	check(most <= regions + 3, "memory waits for a commit that does not come");
 	for (int i = 0; i < 4; i++)
 		NSObject_release(fill[i]);
 }
