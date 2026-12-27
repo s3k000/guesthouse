@@ -496,12 +496,14 @@ obj_handle_t wm_kosm_heap_new_buffer(obj_handle_t heap_h, struct WMTBufferInfo *
 
 		struct placed_slot *slot = placed_lookup(hk->id, offset, info->length,
 							info->options, &bid, &gpu);
+		bool kept = bid;	// else the slot may be another thread's by now
+
 		if (!bid && !create_host_buffer(hk->id, hk->heap_shift + offset,
 						info->length ? info->length : 256, 0, &bid, &gpu))
 			return 0;
 		h = new_object(K_BUFFER);
 		if (!h) {
-			if (slot && slot->active)
+			if (kept)
 				placed_forget(slot);
 			wm_kosm_defer_id_destroy(bid, wm_kosm_last_commit());
 			return 0;

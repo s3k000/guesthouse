@@ -716,6 +716,49 @@ static void one_makes_it(void)
 static void slabs_at_once(void) { memory_at_once(false); }
 static void private_slabs_at_once(void) { memory_at_once(true); }
 
+// A view that cannot be kept for want of handles, while another thread took the
+// kept one of the same place: that stays.
+static struct { obj_handle_t h; uint64_t gpu; } heaps[2];
+static void *view_too_many(void *unused)
+{
+	struct WMTBufferInfo b = { .length = 4096 };
+
+	check(!MTLHeap_newBuffer(heaps[0].h, &b, 0), "more handles than there are");
+	return unused;
+}
+
+static void view_that_fails(void)
+{
+	struct WMTHeapInfo info = { .size = 1u << 20, .options = WMTResourceStorageModePrivate };
+	struct WMTBufferInfo b = { .length = 16384 };
+	static obj_handle_t fill[MOST_OBJECTS];
+	unsigned n = 0;
+
+	heaps[0].h = MTLDevice_newHeap(0, &info);
+	NSObject_release(MTLHeap_newBuffer(heaps[0].h, &b, 0));
+	mac_check_quiet();
+	mac_blocked = GetTickCount64() + 8000;
+	pthread_t t = start(view_too_many, NULL);
+
+	Sleep(1000);
+	obj_handle_t kept = MTLHeap_newBuffer(heaps[0].h, &b, 0);
+
+	EnterCriticalSection(&lock);
+	while (n < MOST_OBJECTS && (fill[n] = new_object(K_RESIDENCY_SET)))
+		n++;
+	LeaveCriticalSection(&lock);
+	pthread_join(t, NULL);
+	while (n)
+		NSObject_release(fill[--n]);
+	NSObject_release(kept);
+	mac_check_quiet();
+	mac_blocked = GetTickCount64() + 8000;
+	begin();
+	NSObject_release(MTLHeap_newBuffer(heaps[0].h, &b, 0));
+	at_once("the kept view");
+	log_failed = 0;	// the handles
+}
+
 // Threads that build and copy over each other's structures.
 static void *structures(void *arg)
 {
@@ -741,7 +784,6 @@ static void structures_replaced(void)
 }
 
 // Views kept for later, of two heaps whose places share an entry of the table.
-static struct { obj_handle_t h; uint64_t gpu; } heaps[2];
 static void *views(void *arg)
 {
 	uint32_t seed = (uint32_t)(uintptr_t)arg * 7919;
@@ -798,6 +840,7 @@ int main(int argc, char **argv)
 		{ "the same, second half", views_kept, false, "2", 1 },
 		{ "textures over bytes that go with them", textures_over_bytes },
 		{ "much goes and much comes during a build", much_goes_and_comes },
+		{ "a view that fails beside a kept one", view_that_fails, false, "2" },
 		{ "everything at once", everything_at_once },
 	};
 	int failed = 0, only = argc > 1 ? atoi(argv[1]) : -1;
