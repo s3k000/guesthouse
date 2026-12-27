@@ -21,6 +21,63 @@ def shader(name, version, source):
 
 cs = Path(__file__).with_name('query.ll').read_text()
 shader('query', 0x50065, cs)
+# Read distance before status, including on misses. Reuse the same query
+# with a different extent to distinguish the two initial distances.
+trace = next(line for line in cs.splitlines() if 'call void @dx.op.rayQuery_TraceRayInline' in line)
+body = []
+for i, limit in enumerate(('4.0', '9.0')):
+    body.append(trace.replace('float 4.0)', f'float {limit})'))
+    body.append(f"""  %next{i} = call i1 @dx.op.rayQuery_Proceed.i1(i32 180, i32 %q)
+  %t{i} = call float @dx.op.rayQuery_StateScalar.f32(i32 200, i32 %q)
+  %d{i} = bitcast float %t{i} to i32
+  %s{i} = call i32 @dx.op.rayQuery_StateScalar.i32(i32 184, i32 %q)""")
+body.append("""  call void @dx.op.rawBufferStore.i32(i32 140, %dx.types.Handle %out, i32 0, i32 undef, i32 %d0, i32 %s0, i32 %d1, i32 %s1, i8 15, i32 4)
+  ret void
+}
+""")
+shader('distance', 0x50065, cs[:cs.index(trace)] + '\n'.join(body) + cs[cs.index('\n!dx.shaderModel'):])
+
+# Every other read and both commits, before the first trace and after it. DXR
+# gives them no value there, but none may reach a Metal query without a scene.
+F32, I32, I1 = ('float', 'f32'), ('i32', 'i32'), ('i1', 'i1')
+calls, declares, sums = [], set(), 0
+def read(kind, t, op, extra=''):
+    global sums
+    name = f'@dx.op.rayQuery_{kind}.{t[1]}'
+    types = ''.join(', ' + a.split()[0] for a in extra.split(', ') if a)
+    declares.add(f'declare {t[0]} {name}(i32, i32{types})')
+    calls.append(f'  %r{sums} = call {t[0]} {name}(i32 {op}, i32 %q{", " + extra if extra else ""})')
+    cast = {'float': 'bitcast float', 'i1': 'zext i1', 'i32': 'add i32'}[t[0]]
+    calls.append(f'  %v{sums} = {cast} %r{sums}' + (', 0' if t is I32 else ' to i32'))
+    calls.append(f'  %a{sums} = add i32 %v{sums}, ' + (f'%a{sums - 1}' if sums else '0'))
+    sums += 1
+def everything():
+    for op in (185, 201, 202, 203, 204, 207, 208, 209, 210, 214, 215):
+        read('StateScalar', I32, op)
+    for op in (190, 191, 192):
+        read('StateScalar', I1, op)
+    read('StateScalar', F32, 199)
+    for op in (193, 194, 205, 206, 211, 212):
+        read('StateVector', F32, op, 'i8 1')
+    for op in (186, 187, 188, 189):
+        read('StateMatrix', F32, op, 'i32 1, i8 2')
+    calls.append('  call void @dx.op.rayQuery_CommitNonOpaqueTriangleHit(i32 182, i32 %q)')
+    calls.append('  call void @dx.op.rayQuery_CommitProceduralPrimitiveHit(i32 183, i32 %q, float 1.0)')
+    calls.append('  call void @dx.op.rayQuery_Abort(i32 181, i32 %q)')
+everything()
+calls.append(trace)
+everything()
+declares |= {'declare void @dx.op.rayQuery_CommitNonOpaqueTriangleHit(i32, i32)',
+             'declare void @dx.op.rayQuery_CommitProceduralPrimitiveHit(i32, i32, float)',
+             'declare void @dx.op.rayQuery_Abort(i32, i32)'}
+known = {line for line in cs.splitlines() if line.startswith('declare')}
+source = cs[:cs.index(trace)] + '\n'.join(calls) + f"""
+  call void @dx.op.rawBufferStore.i32(i32 140, %dx.types.Handle %out, i32 0, i32 undef, i32 %a{sums - 1}, i32 0, i32 0, i32 0, i8 15, i32 4)
+  ret void
+}}
+""" + '\n'.join(sorted(declares - known)) + cs[cs.index('\n!dx.shaderModel'):]
+shader('reads', 0x50065, source)
+
 # Use the same query and UAV in a pixel shader. SV_Position includes the half-pixel offset.
 ps = cs.replace('declare i32 @dx.op.threadId.i32(i32, i32)',
                 'declare float @dx.op.loadInput.f32(i32, i32, i32, i8, i32)')

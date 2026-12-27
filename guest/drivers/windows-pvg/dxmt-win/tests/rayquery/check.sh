@@ -31,6 +31,7 @@ if "$tools/airconv-mac/bin/airconvtest" "$out/invalid.rt" "$out/invalid.metallib
 fi
 grep -q 'truncated library' "$out/invalid.log"
 python3 "$here/coordinates.py" "$tools" "$out"
+python3 "$here/distance.py" "$tools" "$out"
 # The default only checks conversion. Opt in to the bounded GPU test on an RT-capable Mac.
 if [ "${RUN_GPU:-0}" = 1 ]; then
     /usr/bin/clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework Metal "$here/run.m" -o "$out/run"
