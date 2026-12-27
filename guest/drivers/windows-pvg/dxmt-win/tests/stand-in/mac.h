@@ -16,5 +16,6 @@ extern _Atomic bool mac_hangs;		// for ever
 extern _Atomic unsigned mac_faults, mac_commits, mac_pipelines, mac_libraries;
 extern _Atomic unsigned log_failed;	// lines with FAILED
 void mac_start(void);
+unsigned mac_large_regions(void);	// that are not slabs or the staging ring
 void mac_check_quiet(void);	// everything written was read, and all of it was done
 #endif

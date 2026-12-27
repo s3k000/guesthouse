@@ -158,6 +158,7 @@ void wm_kosm_reap(void)
 	uint64_t done = wm_kosm_completed();
 	unsigned keep = 0;
 
+	wm_kosm_lent_reap();
 	if (heap_slabs)
 		trim_heap_slabs();
 	// Retirements need not arrive in commit order. Until the earliest

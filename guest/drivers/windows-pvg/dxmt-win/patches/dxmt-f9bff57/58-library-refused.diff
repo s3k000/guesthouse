@@ -1,0 +1,15 @@
+diff --git a/src/d3d12/d3d12_pipeline_compute.cpp b/src/d3d12/d3d12_pipeline_compute.cpp
+index 4a90f82..9bb42e6 100644
+--- a/src/d3d12/d3d12_pipeline_compute.cpp
++++ b/src/d3d12/d3d12_pipeline_compute.cpp
+@@ -81,6 +81,10 @@ public:
+     WMT::Reference<WMT::Error> err;
+
+     auto cs_lib = metal.newLibrary(cs_data, err);
++    if (!cs_lib) {
++      ERR("Failed to create compute library: ", err ? err.description().getUTF8String() : "no reason given");
++      return E_FAIL;
++    }
+
+     auto cs_func = cs_lib.newFunction("cs_main");
+
