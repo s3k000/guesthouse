@@ -185,6 +185,13 @@ static struct wm_mac mac_progress(void)
 	return m;
 }
 
+// How far a library's bytes are the guest's again. An old helper promises it
+// only behind all builds before them, which can take minutes.
+static uint64_t blobs_read(void)
+{
+	return __atomic_load_n(mac_tells ? &hdr->ring_tail : &hdr->consumed, __ATOMIC_ACQUIRE);
+}
+
 // Look every second or so while waiting for the Mac or its GPU. True: this
 // process's GPU work is lost, and no value of unfinished work may be reported.
 bool wm_kosm_gpu_lost(void)
@@ -730,16 +737,15 @@ uint32_t wm_kosm_slab_bytes(void)
 #include "wm_kosm_slabs.inc"
 
 // Bytes for the record the caller writes next. wm_kosm_stage_written follows.
-// Bytes in use stay so until the Mac has read them, which a pipeline build ahead
-// of them in the ring holds back: the lock is let go for that.
+// Bytes in use stay so until the Mac has read them. With an old helper a pipeline
+// build ahead of them in the ring holds that back: the lock is let go for it.
 bool wm_kosm_stage_blob(const void *bytes, uint32_t size, uint32_t *region_out, uint32_t *offset_out)
 {
 	if (!stage_region_id)
 		return false;
 	for (;;) {
 		uint64_t until = 0;
-		enum wm_stage_answer a = wm_stage_put(&stage, size, __atomic_load_n(&hdr->consumed, __ATOMIC_ACQUIRE),
-						      offset_out, &until);
+		enum wm_stage_answer a = wm_stage_put(&stage, size, blobs_read(), offset_out, &until);
 
 		if (a == WM_STAGE_PUT)
 			break;
@@ -747,7 +753,10 @@ bool wm_kosm_stage_blob(const void *bytes, uint32_t size, uint32_t *region_out, 
 			return false;
 		wm_kosm_publish();
 		unsigned held = wm_kosm_let_go();
-		bool go_on = !wm_kosm_gpu_lost() && sleep_for(KOSM_WAIT_CONSUMED, until, 1000);
+		// The kernel wakes for what is consumed only.
+		bool go_on = (mac_tells && ring_read_soon(until)) ||
+			     (!wm_kosm_gpu_lost() &&
+			      sleep_for(KOSM_WAIT_CONSUMED, until, mac_tells ? RING_LOOK_MS : 1000));
 
 		wm_kosm_take_again(held);
 		if (!go_on)

@@ -445,7 +445,21 @@ static void told_without_a_commit(void)
 	mac_blocked = 0;
 }
 
-// The next with a helper that tells more, and a build nobody waits for.
+// The next three with a helper that tells more: a build nobody waits for.
+// Shaders are loaded behind it as if it were not there.
+static void shaders_beside_a_build(void)
+{
+	mac_build_ms = BUILD_MS;
+	check(new_pipeline(1000, 1), "no pipeline");
+	NSObject_release(commit(0));
+	while (!mac_pipelines)
+		Sleep(10);
+	mac_build_ms = 0;
+	begin();
+	load_shaders(NULL);
+	within(BUILD_MS / 4, "60 shaders of 200 KB beside a build");
+}
+
 // An endless shader beside it is noticed by its own time.
 static void endless_beside_a_build(void)
 {
@@ -826,6 +840,7 @@ int main(int argc, char **argv)
 		{ "little room in the ring", little_room },
 		{ "the Mac is told without a commit", told_without_a_commit },
 		{ "a game that runs on", steady_game },
+		{ "a build beside: shaders", shaders_beside_a_build, .tells = true },
 		{ "a build beside: an endless shader", endless_beside_a_build, true, .tells = true },
 		{ "a build a commit needs", commit_that_needs_a_build, .tells = true },
 		{ "a full ring, a helper that tells", full_ring, .tells = true },

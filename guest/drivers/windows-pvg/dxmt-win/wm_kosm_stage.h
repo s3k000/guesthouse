@@ -2,7 +2,8 @@
 // The staging ring: bytes a ring record names, which the Mac reads later. Pure
 // logic, shared by wm_kosm.c and tests/stage_test.c.
 //
-// Bytes are free again when the Mac has consumed the record that names them.
+// Bytes are free again when the Mac has read the record that names them, which
+// an old helper tells by what it has consumed.
 // Where that record ends is known only once it is written: records differ in
 // length, and one may start behind a gap at the end of the ring. A position
 // guessed too far would never be reached, one guessed too short would free
@@ -25,15 +26,15 @@ struct wm_stage {
 
 enum wm_stage_answer { WM_STAGE_PUT, WM_STAGE_WAIT, WM_STAGE_NEVER };
 
-// Room for size bytes at *offset. WAIT: not before the Mac has consumed the
-// ring up to *until. After PUT the caller writes its record and says so.
-static inline enum wm_stage_answer wm_stage_put(struct wm_stage *s, uint32_t size, uint64_t consumed,
+// Room for size bytes at *offset. read: how far the Mac has. WAIT: not before it
+// has read the ring up to *until. After PUT the caller writes its record and says so.
+static inline enum wm_stage_answer wm_stage_put(struct wm_stage *s, uint32_t size, uint64_t read,
 						uint32_t *offset, uint64_t *until)
 {
 	uint64_t need = ((uint64_t)size + 63) & ~63ull;
 	uint32_t start;
 
-	while (s->count && s->at[s->first].behind <= consumed) {
+	while (s->count && s->at[s->first].behind <= read) {
 		s->first = (s->first + 1) % WM_STAGE_RECS;
 		s->count--;
 	}
