@@ -12,6 +12,7 @@
 //      the other's colour.
 //   4. The engine's own transient pool (d3d12more_pool.c).
 //   5. On UMA, a texture placed on a write-combine heap.
+//   6. Allocation sizes for buffers, including a 256 MiB aliasing block.
 // The test fails on any refusal: on WARP (d3d12more warp placedtex) each of
 // these succeeds at resource heap tier 2, which we report.
 
@@ -357,6 +358,32 @@ static int cpu_visible_texture(struct ctx *c)
 	return FAILED(hr);
 }
 
+// Heap creation with a known size can succeed even when a preceding
+// public size query would give the allocator an impossible length.
+static int buffer_sizes(struct ctx *c)
+{
+	static const UINT64 widths[] = { 1, 65536, 65537, 256ull << 20 };
+	const UINT64 alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+	D3D12_RESOURCE_DESC rd = { 0 };
+	UINT i, wrong = 0;
+
+	rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+	rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+	rd.Height = rd.DepthOrArraySize = rd.MipLevels = rd.SampleDesc.Count = 1;
+	for (i = 0; i < sizeof(widths) / sizeof(*widths); i++) {
+		D3D12_RESOURCE_ALLOCATION_INFO info;
+		UINT64 expected = (widths[i] + alignment - 1) & ~(alignment - 1);
+
+		rd.Width = widths[i];
+		info = ID3D12Device_GetResourceAllocationInfo(c->dev, 0, 1, &rd);
+		printf("placedtex buffer %llu bytes, allocation %llu align %llu\n",
+		       (unsigned long long)rd.Width, (unsigned long long)info.SizeInBytes,
+		       (unsigned long long)info.Alignment);
+		wrong += info.SizeInBytes != expected || info.Alignment != alignment;
+	}
+	return wrong != 0;
+}
+
 int test_placed_textures(struct ctx *c)
 {
 	ID3D12Heap *heap;
@@ -372,5 +399,6 @@ int test_placed_textures(struct ctx *c)
 	ID3D12Heap_Release(heap);
 	failed += place_pool(c);
 	failed += cpu_visible_texture(c);
+	failed += buffer_sizes(c);
 	return failed != 0;
 }

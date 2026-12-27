@@ -212,17 +212,14 @@ static UINT64 placement_alignment(UINT64 inner, UINT64 asked, BOOL multisampled)
 	return a;
 }
 
-// A texture's allocation answer: layout UNDEFINED, and the two additional
-// data alignments set to the resource's alignment though there is no
-// additional data. Measured (r137, d3d12more placedtex with each shape the
-// header allows): with those alignments 0 the runtime turned every
-// texture's answer into ~0 bytes and refused every placement (the game's
-// E_INVALIDARG at D3D12Resources.cpp:718); with them set all 14 kinds
-// placed and neighbours kept their own texels. Layout and swizzle
-// transition bytes made no difference.
-static void shape_texture_info(D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 *out)
+// D3D12 aligns each segment, even when its size is zero. Leaving the
+// additional alignments zero makes the runtime return ~0 for textures
+// (r137, placedtex) and 0xffffffffffff0000 for ordinary buffers, though
+// the resource data size and alignment themselves are correct. Supply
+// the same alignment for all three segments for both allocation queries.
+static void shape_allocation_info(D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 *out, BOOL buffer)
 {
-	out->Layout = D3D12DDI_TL_UNDEFINED;
+	out->Layout = buffer ? D3D12DDI_TL_ROW_MAJOR : D3D12DDI_TL_UNDEFINED;
 	out->AdditionalDataHeaderAlignment = out->ResourceDataAlignment;
 	out->AdditionalDataAlignment = out->ResourceDataAlignment;
 }
@@ -259,10 +256,7 @@ void APIENTRY umd12_check_res_alloc_info(D3D12DDI_HDEVICE h,
 		size = (size + align - 1) & ~(align - 1);
 	out->ResourceDataSize = size;
 	out->ResourceDataAlignment = (UINT32)align;
-	if (res->ResourceType == D3D12DDI_RT_BUFFER)
-		out->Layout = D3D12DDI_TL_ROW_MAJOR;
-	else
-		shape_texture_info(out);
+	shape_allocation_info(out, res->ResourceType == D3D12DDI_RT_BUFFER);
 	if (umd12_timeline_on && size && size != ~0ull && res->ResourceType == D3D12DDI_RT_BUFFER)
 		return;
 	umd_logf("umd12 AllocationInfo type %u %X x %u x %u mips %u format %u samples %u flags %x asked %x -> "
@@ -297,10 +291,7 @@ static void APIENTRY check_existing_res_alloc_info12(D3D12DDI_HDEVICE h, D3D12DD
 					? (rai.SizeInBytes + out->ResourceDataAlignment - 1) &
 						  ~(UINT64)(out->ResourceDataAlignment - 1)
 					: rai.SizeInBytes;
-	if (r->desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
-		out->Layout = D3D12DDI_TL_ROW_MAJOR;
-	else
-		shape_texture_info(out);
+	shape_allocation_info(out, r->desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER);
 }
 
 static void APIENTRY check_subresource_info12(D3D12DDI_HDEVICE h, D3D12DDI_HRESOURCE hres,
