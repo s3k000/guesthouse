@@ -494,9 +494,6 @@ static void handle_compute_cmd(struct wm_kosm_enc *e, const struct wmtcmd_base *
 	struct wm_kosm_cb *cb = e->cb;
 
 	switch (cmd->type) {
-	case PVG_RT_COMMAND:
-		wm_rt_encode(e, (const void *)cmd);
-		break;
 	case WMTComputeCommandNop:
 		break;
 	case WMTComputeCommandUseResource: {
@@ -685,8 +682,12 @@ void wm_kosm_encode_compute(obj_handle_t encoder, const struct wmtcmd_base *cmd_
 		return;
 	EnterCriticalSection(&e->cb->cb_lock);
 	if (!e->ended && e->kind == 2) {
-		for (; cmd_head && !e->cb->failed; cmd_head = (const struct wmtcmd_base *)cmd_head->next.ptr)
-			handle_compute_cmd(e, cmd_head);
+		for (; cmd_head && !e->cb->failed; cmd_head = (const struct wmtcmd_base *)cmd_head->next.ptr) {
+			if (cmd_head->type == PVG_RT_COMMAND)
+				cmd_head = (const void *)wm_rt_encode(e, (const void *)cmd_head);
+			else
+				handle_compute_cmd(e, cmd_head);
+		}
 	}
 	LeaveCriticalSection(&e->cb->cb_lock);
 	NSObject_release(cb_h);

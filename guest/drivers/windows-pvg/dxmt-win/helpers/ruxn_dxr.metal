@@ -158,6 +158,11 @@ static inline void rt_repack(constant RTRepack &p, uint i) {
   rt_capture(p, i);
 }
 
+// One SIMD group per small in-place bottom-level update.
+[[kernel]] void ruxn_rt_capture_batch(constant RTCapture *p [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  rt_capture(p[i / 32], i & 31u);
+}
+
 [[kernel]] void ruxn_rt_export(constant RTExport &p [[buffer(0)]], uint i [[thread_position_in_grid]]) {
   rt_export(p, i);
 }

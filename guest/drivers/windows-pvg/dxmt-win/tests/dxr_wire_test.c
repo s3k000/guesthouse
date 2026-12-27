@@ -255,6 +255,24 @@ int main(void)
 	b = (void *)(records + words - KOSM_WORDS(*b));
 	assert(!cb.failed && kosm_hdr_arg(b->hdr) == KOSM_AS2_UPDATE && b->src == compact && b->dst == compact);
 	assert(wm_rt_lookup(1, cmd.dst)->size == 2048);
+	// Three independent small geometry updates use one capture dispatch
+	// and three immutable geometry slots, followed by a separate TLAS.
+	struct pvg_rt_command group[4] = {cmd, cmd, cmd, cmd};
+	uint64_t va[] = {0x10000, 0x13000, 0x15000};
+	for (uint32_t i = 0; i < 3; ++i) {
+		group[i].type = PVG_RT_COMMAND;
+		group[i].src = group[i].dst = va[i];
+		group[i].next.ptr = &group[i + 1];
+	}
+	group[3].type = PVG_RT_COMMAND;
+	group[3].inputs.top = 1;
+	uint32_t prior = dispatches;
+	assert(wm_rt_encode(&e, group) == group + 2 && !cb.failed && dispatches == prior + 1);
+	for (uint32_t i = 0; i < 3; ++i) {
+		b = (void *)(records + words - (3 - i) * KOSM_WORDS(*b));
+		assert(b->dst == wm_rt_lookup(1, va[i])->id && b->src == b->dst &&
+		       b->geometries.offset == i * sizeof(*geometry));
+	}
 	// Record deserialize before serialize, replay in the opposite order.
 	// A subsequent copy moves the blob, then the original AS changes role.
 	struct pvg_rt_command load = {.operation = PVG_RT_DESERIALIZE, .src_buffer = 1, .dst_buffer = 1,

@@ -16,7 +16,7 @@ bool wm_rt_query(const struct pvg_rt_inputs *in, struct wm_rt_plan *plan, uint64
 struct wm_rt_storage *wm_rt_lookup(obj_handle_t buffer, uint64_t va);
 struct wm_rt_storage *wm_rt_allocate(obj_handle_t buffer, uint64_t va, uint64_t size,
 				    uint32_t type, bool compact);
-void wm_rt_encode(struct wm_kosm_enc *e, const struct pvg_rt_command *cmd);
+const struct pvg_rt_command *wm_rt_encode(struct wm_kosm_enc *e, const struct pvg_rt_command *cmd);
 void wm_rt_track_copy(obj_handle_t src, uint64_t src_offset, obj_handle_t dst, uint64_t dst_offset, uint64_t bytes);
 bool wm_rt_alloc_scratch(struct wm_kosm_cb *cb, uint64_t length, uint64_t *gpu);
 
