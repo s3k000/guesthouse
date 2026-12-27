@@ -9,6 +9,7 @@
 #define PVG_DXR_DISPATCH_SRV 0xfffffffeu
 #define PVG_DXR_LOCAL_BUFFER 0xfffffffdu
 #define PVG_DXR_MAX_EXPORTS 4096u
+#define PVG_DXR_MAX_LIBRARIES PVG_DXR_MAX_EXPORTS
 #define PVG_DXR_MAX_DEPTH 31u
 
 struct pvg_dxr_pipeline {

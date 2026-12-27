@@ -140,6 +140,12 @@ code = (out / 'calls.dxil').read_bytes()
 heads = words(0x52585650, 1, 2, 0, 1, 5, 2, 0) + exports + words(0, key('Other'), key('Other'))
 (out / 'calls.rt').write_bytes(heads + binding + words(len(code)) + code)
 
+# Collections may contribute more than 256 separate libraries.
+many = [words(0, key('Generate'), key('Generate'))]
+many += [words(i, key('Miss'), key('Miss' + str(i))) for i in range(1, 257)]
+header = words(0x52585650, 1, 1, 0, len(many), len(many), 0, 0)
+(out / 'libraries.rt').write_bytes(header + b''.join(many) + (words(len(lib)) + lib) * len(many))
+
 # Two names share Callable's layout, while a third name uses the next
 # DWORD in the same shader record. Preserve independent exported IDs.
 aliases = b''.join(words(0, key('Callable'), key(n)) for n in ('Same', 'Shifted'))

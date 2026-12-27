@@ -19,7 +19,7 @@ for kind in root table; do
     "$tools/airconv-mac/bin/airconvtest" "$out/query.dxil" "$out/$kind.metallib" cs_main "$out/$kind.rts"
     "$tools/airconv-mac/bin/airconvtest" "$out/pixel.dxil" "$out/ps-$kind.metallib" ps_main "$out/$kind.rts"
 done
-for kind in pipeline descriptors ranges edge layer deep aliases loops sm66 calls; do
+for kind in pipeline descriptors ranges edge layer deep aliases loops sm66 calls libraries; do
     "$tools/airconv-mac/bin/airconvtest" "$out/$kind.rt" "$out/$kind.metallib" cs_main "$out/root.rts"
 done
 "$tools/airconv-mac/bin/airconvtest" "$out/sm66-heap.rt" "$out/sm66-heap.metallib" cs_main "$out/heap.rts"
