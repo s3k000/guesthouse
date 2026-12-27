@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """A kernel for one ray generation shader does what the kernel for all of them
-does, and nothing for another shader's record. usage: raygen.py TOOLS OUT,
+does, and nothing for another shader's record. So does one whose TraceRay sites
+share a copy of the hit and miss shaders. usage: raygen.py TOOLS OUT,
 after fixture.py"""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -13,13 +14,13 @@ import sys
 tools, out = map(Path, sys.argv[1:])
 converter = os.environ.get('AIRCONVTEST', tools / 'airconv-mac/bin/airconvtest')
 RAYGEN, INTERSECTION, ANY, CLOSEST, MISS, CALLABLE = range(7, 13)
-stages = {'Full': RAYGEN, 'Shadow': RAYGEN, 'Opaque': RAYGEN, 'Dynamic': RAYGEN, 'Partly': RAYGEN, 'Clear': RAYGEN,
-          'ClosestA': CLOSEST, 'ClosestB': CLOSEST, 'AnyA': ANY, 'AnyB': ANY,
+stages = {'Full': RAYGEN, 'Shadow': RAYGEN, 'Opaque': RAYGEN, 'Dynamic': RAYGEN, 'Partly': RAYGEN, 'Endless': RAYGEN,
+          'Clear': RAYGEN, 'ClosestA': CLOSEST, 'ClosestB': CLOSEST, 'AnyA': ANY, 'AnyB': ANY,
           'MissA': MISS, 'MissB': MISS, 'CallA': CALLABLE}
 # What each may run, by reading raygen.ll.
 hits = {ANY, CLOSEST, MISS, INTERSECTION}
 runs = {'Full': hits, 'Shadow': hits - {CLOSEST}, 'Opaque': hits - {ANY}, 'Dynamic': hits,
-        'Partly': hits - {CLOSEST}, 'Clear': set(), 'ClosestA': hits | {CALLABLE}, 'MissB': hits - {CLOSEST}}
+        'Partly': hits - {CLOSEST}, 'Endless': hits, 'Clear': set(), 'ClosestA': hits | {CALLABLE}, 'MissB': hits - {CLOSEST}}
 
 
 def words(*v):
@@ -53,11 +54,14 @@ def reached(name):
 lib = (out / 'raygen.dxil').read_bytes()
 
 
-def state(name, names, only, depth=3):
+COPY, SHARE = 0x40000000, 0x80000000
+
+
+def state(name, names, only, flags=COPY):
     # b0,space1 of ClosestB at byte 32 of its record
     local = words(key('ClosestB'), 1, 0, 1, 0, 1) if 'ClosestB' in names else b''
     (out / (name + '.rt')).write_bytes(
-        words(0x52585650, 1, depth, 0, 1, len(names), len(local) // 24, only) +
+        words(0x52585650, 1, 3, flags, 1, len(names), len(local) // 24, only) +
         b''.join(words(0, key(n), key(n)) for n in names) + local + words(len(lib)) + lib)
 
 
@@ -83,8 +87,10 @@ def host(name):
 
 names = [n for n, s in stages.items() if s == RAYGEN]
 state('all', list(stages), 0)
+state('all_shared', list(stages), 0, SHARE)
 for n in names:
     state(n, reached(n), key(n))
+    state(n + '_shared', reached(n), key(n), SHARE)
 # Not the shader the kernel is for, more than one, or none
 state('bad-other', reached('Clear'), key('Full'))
 state('bad-two', ['Full'] + reached('Shadow'), key('Shadow'))
@@ -94,12 +100,13 @@ for bad in ('bad-other', 'bad-two'):
     if not p.returncode or b"own ray generation shader" not in p.stdout:
         sys.exit('raygen: FAIL, %s was accepted' % bad)
 with ThreadPoolExecutor(3) as pool:
-    lines = dict(zip(['all'] + names, pool.map(host, ['all'] + names)))
+    kernels = [n + how for n in ['all'] + names for how in ('', '_shared')]
+    lines = dict(zip(kernels, pool.map(host, kernels)))
 print('raygen: lines of code', lines)
-if not lines['Clear'] < lines['Shadow'] < lines['all']:
+if not lines['Clear'] < lines['Shadow'] < lines['all'] or lines['Full_shared'] >= lines['Full']:
     sys.exit('raygen: FAIL, the kernels are not smaller')
 exe = out / 'raygen-host'
 subprocess.run([os.environ.get('HOST_CC', '/usr/bin/clang'), '-Wno-override-module', '-O1', '-Wall', '-Wextra',
-                '-Werror', '-fsanitize=address,undefined', *(out / (n + '-host.ll') for n in ['all'] + names),
+                '-Werror', '-fsanitize=address,undefined', *(out / (n + '-host.ll') for n in kernels),
                 Path(__file__).with_name('raygen.c'), '-o', exe], check=True)
 sys.exit(subprocess.run([exe.resolve()], timeout=60).returncode)

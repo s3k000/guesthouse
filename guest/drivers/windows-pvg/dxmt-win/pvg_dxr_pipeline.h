@@ -22,6 +22,11 @@ struct pvg_dxr_pipeline {
 // when the record names another shader. It runs nothing then.
 #define PVG_DXR_FOREIGN 104u
 
+// In flags, beside Direct3D's: every TraceRay site with its own copy of the hit
+// and miss shaders, or one copy for all sites of a depth. Neither: by size.
+#define PVG_DXR_COPY 0x40000000u
+#define PVG_DXR_SHARE 0x80000000u
+
 // What a shader may run, by the flags of its rays. Bits by DXIL's shader kind.
 #define PVG_DXR_KIND(stage) (1u << (stage))
 enum pvg_dxr_stage {

@@ -24,8 +24,8 @@ struct args {
 	struct dispatch *dispatch;
 };
 
-#define KERNELS(X) X(all) X(Full) X(Shadow) X(Opaque) X(Dynamic) X(Partly) X(Clear)
-#define DECLARE(name) extern void run_##name(struct args *);
+#define KERNELS(X) X(all) X(Full) X(Shadow) X(Opaque) X(Dynamic) X(Partly) X(Endless) X(Clear)
+#define DECLARE(name) extern void run_##name(struct args *), run_##name##_shared(struct args *);
 KERNELS(DECLARE)
 
 struct triangle {
@@ -133,7 +133,8 @@ uint32_t mock_get_candidate_primitive_id(struct query *q) { return candidate(q)-
 uint32_t mock_get_committed_instance_id(struct query *q) { return committed(q)->instance; }
 uint32_t mock_get_committed_geometry_id(struct query *q) { return committed(q)->geometry; }
 uint32_t mock_get_committed_primitive_id(struct query *q) { return committed(q)->primitive; }
-float mock_get_candidate_triangle_distance(struct query *q) { return 1 + q->at; }
+float mock_get_candidate_triangle_distance(struct query *q) { candidate(q); return 1 + q->at; }
+float mock_get_committed_distance(struct query *q) { return 100 + committed(q)->primitive; }
 bool mock_is_candidate_triangle_front_facing(struct query *q) { candidate(q); return true; }
 float2 mock_get_candidate_triangle_barycentric_coord(struct query *q) { candidate(q); return (float2){.25f, .25f}; }
 float2 mock_get_committed_triangle_barycentric_coord(struct query *q) { committed(q); return (float2){.25f, .25f}; }
@@ -188,21 +189,26 @@ static struct result run(void (*kernel)(struct args *), const char *record, uint
 
 int main(void)
 {
-#define ROW(name) {#name, run_##name},
-	static const struct { const char *name; void (*run)(struct args *); } kernels[] = {KERNELS(ROW)};
-	unsigned failed = 0, different[7] = {0}, most = 0, cases = 0;
-	uint32_t last[7] = {0};
+#define ROW(name) {#name, {run_##name, run_##name##_shared}},
+	static const struct { const char *name; void (*run[2])(struct args *); } kernels[] = {KERNELS(ROW)};
+	unsigned failed = 0, different[8] = {0}, most = 0, cases = 0;
+	uint32_t last[8] = {0};
 
-	for (unsigned k = 1; k < 7; k++)
-		for (uint32_t i = 0; i < 20000; i++) {
-			struct result all = run(kernels[0].run, kernels[k].name, i, i % 32);
-			struct result one = run(kernels[k].run, kernels[k].name, i, i % 32);
+	for (unsigned k = 1; k < 8; k++)
+		for (uint32_t i = 0; i < (k == 6 ? 50 : 10000); i++) {
+			struct result all = run(kernels[0].run[0], kernels[k].name, i, i % 32);
+			struct result one[3] = {run(kernels[k].run[0], kernels[k].name, i, i % 32),
+						run(kernels[k].run[1], kernels[k].name, i, i % 32),
+						run(kernels[0].run[1], kernels[k].name, i, i % 32)};
 
-			cases++;
-			if (memcmp(&all, &one, sizeof(all)) || all.foreign || all.out[0] != k) {
+			for (unsigned j = 0; j < 3; j++, cases++) {
+				struct result r = one[j];
+
+				if (!memcmp(&all, &r, sizeof(all)) && !all.foreign && all.out[0] == k)
+					continue;
 				if (failed++ < 5)
-					printf("FAIL %s, scene %u: %u %u %u %u after %u rays, all in one %u %u %u %u after %u\n",
-					       kernels[k].name, i, one.out[0], one.out[1], one.out[2], one.out[3], one.rays,
+					printf("FAIL %s, form %u, scene %u: %u %u %u %u after %u rays, all in one %u %u %u %u after %u\n",
+					       kernels[k].name, j, i, r.out[0], r.out[1], r.out[2], r.out[3], r.rays,
 					       all.out[0], all.out[1], all.out[2], all.out[3], all.rays);
 			}
 			different[k] += all.out[1] != last[k];
@@ -210,20 +216,18 @@ int main(void)
 			most = all.rays > most ? all.rays : most;
 		}
 	// A record of another shader, of none and of one nobody knows
-	for (unsigned k = 1; k < 7; k++)
-		for (unsigned j = 0; j < 9; j++) {
-			const char *record = j < 7 ? kernels[j].name : j == 7 ? "" : "MissA";
-			struct result r = run(kernels[k].run, record, 1, 1);
+	for (unsigned k = 1; k < 16; k++)
+		for (unsigned j = 0; j < 10; j++) {
+			const char *record = j < 8 ? kernels[j].name : j == 8 ? "" : "MissA";
+			struct result r = run(kernels[k / 2].run[k % 2], record, 1, 1);
+			bool ran = r.rays || r.out[0];
 
-			if (j != k && (r.foreign != 1 || r.rays || r.out[0]))
-				failed++, printf("FAIL %s ran with the record of %s\n", kernels[k].name, record);
-			struct result all = run(kernels[0].run, record, 1, 1);
-			if ((j == 0 || j > 6) && (all.out[0] || all.foreign || all.rays))
-				failed++, printf("FAIL the kernel of all ran the record of %s\n", record);
+			if (k < 2 ? (j == 0 || j > 7) && (ran || r.foreign) : j != k / 2 && (r.foreign != 1 || ran))
+				failed++, printf("FAIL %s ran with the record of %s\n", kernels[k / 2].name, record);
 		}
 	// The scenes must be able to tell shaders apart.
-	for (unsigned k = 1; k < 6; k++)
-		if (different[k] < 5000)
+	for (unsigned k = 1; k < 7; k++)
+		if (different[k] < (k == 6 ? 40 : 2500))
 			failed++, printf("FAIL %s gave only %u different values\n", kernels[k].name, different[k]);
 	if (faults)
 		failed++, printf("FAIL %u calls Metal does not define\n", faults);

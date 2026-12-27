@@ -21,13 +21,16 @@ declare i32 @dx.op.dispatchRaysIndex.i32(i32, i8)
 declare void @dx.op.traceRay.Payload(i32, %dx.types.Handle, i32, i32, i32, i32, i32, float, float, float, float, float, float, float, float, %Payload*)
 declare void @dx.op.traceRay.Small(i32, %dx.types.Handle, i32, i32, i32, i32, i32, float, float, float, float, float, float, float, float, %Small*)
 declare i32 @dx.op.primitiveIndex.i32(i32)
+declare float @dx.op.rayTCurrent.f32(i32)
 declare void @dx.op.ignoreHit(i32)
 declare void @dx.op.acceptHitAndEndSearch(i32)
 declare void @dx.op.callShader.Payload(i32, i32, %Payload*)
 declare %CB @dx.op.cbufferLoadLegacy.i32(i32, %dx.types.Handle, i32)
 declare void @dx.op.rawBufferStore.i32(i32, %dx.types.Handle, i32, i32, i32, i32, i32, i32, i8, i32)
 
-; Two sites, one of them in a loop, with a value alive across both.
+; Two sites, one of them in a loop, with a value alive across both. The output
+; is found between them and used behind the second.
+; The output is found between the sites and used behind the second.
 define void @Full() {
   %s = load %Scene, %Scene* @scene
   %as = call %dx.types.Handle @dx.op.createHandleForLib.Scene(i32 160, %Scene %s)
@@ -47,10 +50,10 @@ loop:
   %again = icmp ult i32 %next, 3
   br i1 %again, label %loop, label %after
 after:
-  call void @dx.op.traceRay.Payload(i32 157, %dx.types.Handle %as, i32 16, i32 255, i32 1, i32 1, i32 1, float 0.0, float 0.0, float 0.0, float 0.0, float 0.0, float 0.0, float 1.0, float 9.0, %Payload* %p)
-  %last = load i32, i32* %mark
   %o = load %Output, %Output* @output
   %out = call %dx.types.Handle @dx.op.createHandleForLib.Output(i32 160, %Output %o)
+  call void @dx.op.traceRay.Payload(i32 157, %dx.types.Handle %as, i32 16, i32 255, i32 1, i32 1, i32 1, float 0.0, float 0.0, float 0.0, float 0.0, float 0.0, float 0.0, float 1.0, float 9.0, %Payload* %p)
+  %last = load i32, i32* %mark
   call void @dx.op.rawBufferStore.i32(i32 140, %dx.types.Handle %out, i32 0, i32 undef, i32 1, i32 %more, i32 %last, i32 %i, i8 15, i32 4)
   ret void
 }
@@ -120,15 +123,37 @@ define void @Partly() {
   ret void
 }
 
+; Would trace for ever but for the bound of its loop, then once more.
+define void @Endless() {
+  %s = load %Scene, %Scene* @scene
+  %as = call %dx.types.Handle @dx.op.createHandleForLib.Scene(i32 160, %Scene %s)
+  %p = alloca %Payload
+  store %Payload zeroinitializer, %Payload* %p
+  %mark = getelementptr %Payload, %Payload* %p, i32 0, i32 0
+  br label %loop
+loop:
+  call void @dx.op.traceRay.Payload(i32 157, %dx.types.Handle %as, i32 0, i32 255, i32 0, i32 1, i32 0, float 0.0, float 0.0, float 0.0, float 0.0, float 0.0, float 0.0, float 1.0, float 9.0, %Payload* %p)
+  %seen = load i32, i32* %mark
+  %never = icmp eq i32 %seen, -559038737
+  br i1 %never, label %after, label %loop
+after:
+  call void @dx.op.traceRay.Payload(i32 157, %dx.types.Handle %as, i32 16, i32 255, i32 1, i32 1, i32 1, float 0.0, float 0.0, float 0.0, float 0.0, float 0.0, float 0.0, float 1.0, float 9.0, %Payload* %p)
+  %last = load i32, i32* %mark
+  %o = load %Output, %Output* @output
+  %out = call %dx.types.Handle @dx.op.createHandleForLib.Output(i32 160, %Output %o)
+  call void @dx.op.rawBufferStore.i32(i32 140, %dx.types.Handle %out, i32 0, i32 undef, i32 6, i32 %last, i32 %seen, i32 0, i8 15, i32 4)
+  ret void
+}
+
 ; Traces nothing.
 define void @Clear() {
   %o = load %Output, %Output* @output
   %out = call %dx.types.Handle @dx.op.createHandleForLib.Output(i32 160, %Output %o)
-  call void @dx.op.rawBufferStore.i32(i32 140, %dx.types.Handle %out, i32 0, i32 undef, i32 6, i32 55, i32 0, i32 0, i8 15, i32 4)
+  call void @dx.op.rawBufferStore.i32(i32 140, %dx.types.Handle %out, i32 0, i32 undef, i32 7, i32 55, i32 0, i32 0, i8 15, i32 4)
   ret void
 }
 
-; Calls a callable shader and starts a ray of its own.
+; Calls a callable shader and starts a ray of its own, then reads its hit again.
 define void @ClosestA(%Payload* %p, %Triangle* %attr) {
   %mark = getelementptr %Payload, %Payload* %p, i32 0, i32 0
   %old = load i32, i32* %mark
@@ -142,7 +167,12 @@ define void @ClosestA(%Payload* %p, %Triangle* %attr) {
   %as = call %dx.types.Handle @dx.op.createHandleForLib.Scene(i32 160, %Scene %s)
   call void @dx.op.traceRay.Payload(i32 157, %dx.types.Handle %as, i32 0, i32 255, i32 1, i32 1, i32 1, float 0.0, float 0.0, float 0.0, float 0.0, float 0.0, float 0.0, float 1.0, float 9.0, %Payload* %p)
   %after = load i32, i32* %mark
-  %d = xor i32 %after, %prim
+  %still = call i32 @dx.op.primitiveIndex.i32(i32 161)
+  %t = call float @dx.op.rayTCurrent.f32(i32 154)
+  %far = fptoui float %t to i32
+  %e = xor i32 %after, %prim
+  %f = mul i32 %e, %still
+  %d = add i32 %f, %far
   store i32 %d, i32* %mark
   ret void
 }
@@ -219,7 +249,7 @@ define void @CallA(%Payload* %p) {
 }
 
 !dx.shaderModel = !{!0}
-!dx.entryPoints = !{!1, !20, !21, !22, !23, !24, !25, !26, !27, !28, !29, !30, !31, !32}
+!dx.entryPoints = !{!1, !20, !21, !22, !23, !24, !25, !26, !27, !28, !29, !30, !31, !32, !33}
 !dx.resources = !{!6}
 !0 = !{!"lib", i32 6, i32 3}
 !1 = !{null, !"", null, !6, null}
@@ -248,3 +278,4 @@ define void @CallA(%Payload* %p) {
 !30 = !{void (%Small*)* @MissB, !"MissB", null, null, !9}
 !31 = !{void (%Payload*)* @CallA, !"CallA", null, null, !10}
 !32 = !{void ()* @Partly, !"Partly", null, null, !7}
+!33 = !{void ()* @Endless, !"Endless", null, null, !7}
