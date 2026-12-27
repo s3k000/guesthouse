@@ -103,7 +103,7 @@ KOSM_STATIC_ASSERT(sizeof(struct kosm_create_sampler) == 36, "create sampler");
 
 /* KOSM_OP_CREATE_LIBRARY, arg = KOSM_LIBRARY_*. The bytes lie in a guest region
  * (a blob), not in the ring; the guest may reuse them once consumed passes
- * this record. */
+ * this record, with KOSM_FEATURE2_PROGRESS once ring_tail does. */
 struct kosm_create_library {
    uint32_t hdr;
    uint32_t id;
@@ -175,6 +175,22 @@ struct kosm_create_compute_pipeline {
    uint32_t max_threads;      /* max total threads per threadgroup */
 };
 KOSM_STATIC_ASSERT(sizeof(struct kosm_create_compute_pipeline) == 16, "ccp");
+
+/* The arg of CREATE_COMPUTE_PIPELINE, with KOSM_FEATURE2_PIPELINE_READY: the
+ * record is the longer one, and when the build has ended the value slot at the
+ * pipeline's id gets serial, and status when Metal refused it. An encode thread
+ * that takes the pipeline does not wait from then on. */
+#define KOSM_CP_TELL 1u
+struct kosm_create_compute_pipeline_tell {
+   struct kosm_create_compute_pipeline base;
+   uint32_t serial; /* never 0 */
+   uint32_t pad;
+};
+KOSM_STATIC_ASSERT(sizeof(struct kosm_create_compute_pipeline_tell) == 24,
+                   "create compute pipeline tell");
+/* Beside KOSM_CP_TELL, with KOSM_FEATURE2_PIPELINE_LATER: nobody will wait for this
+ * pipeline soon. A large kernel without it is built at the higher priority at once. */
+#define KOSM_CP_LATER 2u
 
 struct kosm_stencil_face {
    uint8_t fail, depth_fail, pass; /* VkStencilOp */
