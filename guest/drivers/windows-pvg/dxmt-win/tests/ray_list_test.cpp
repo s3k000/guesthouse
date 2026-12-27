@@ -95,6 +95,8 @@ struct EncoderState {
       auto *record = reinterpret_cast<uint32_t *>(root[kLockTable]);
       D3D12_DISPATCH_RAYS_DESC d;
       memcpy(&d, record, sizeof(d));
+      // Whatever changes meanwhile, the groups are those of the rays it reads.
+      CHECK(x * y * z == uint64_t((d.Width + 15) / 16) * ((d.Height + 3) / 4) * d.Depth);
       auto shader = d.RayGenerationShaderRecord.StartAddress
                         ? *reinterpret_cast<const uint32_t *>(d.RayGenerationShaderRecord.StartAddress) : 0;
       if (shader == pso) {
@@ -756,7 +758,13 @@ main() {
     }
     MTLD3D12CommandQueueImpl one(&fresh), two(&fresh);
     std::thread thread;
-    whileBuilding = second(fresh, two, copies.allocator.first, thread, false);
+    whileBuilding = [&, copy = second(fresh, two, copies.allocator.first, thread, false)] {
+      copy();
+      // And the arguments of indirect launches are written for the next picture.
+      for (auto &a : p.arguments)
+        for (size_t words = a.size() % 28 ? 26 : 28, i = words - 4; i < a.size(); i += words)
+          a[i] = 1 + p.of(900); // a command ends with the desc, width is its fourth last word
+    };
     one.Execute({p.list.allocator.first});
     built += !whileBuilding;
     meanwhile(whileBuilding);

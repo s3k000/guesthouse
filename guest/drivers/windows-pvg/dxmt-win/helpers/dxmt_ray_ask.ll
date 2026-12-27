@@ -7,11 +7,9 @@
 ; Our own helper (not one of DXMT's), written as AIR so air2metallib builds it
 ; with no Metal compiler.
 ;
-; asks, 4 uint64 words for each launch:
+; asks, 2 uint64 words for each launch:
 ;   0  GPU address of the D3D12_DISPATCH_RAYS_DESC the launch will read
-;   1  GPU address of the program's, copied there first (ExecuteIndirect), or 0
-;   2  GPU address of an indirect launch's three thread group counts, or 0
-;   3  unused
+;   1  GPU address of an indirect launch's three thread group counts, or 0
 ; answers, 2 uint32 words for each launch:
 ;   0  the first word of the shader identifier, 0 when nothing is launched: no
 ;      thread groups, no record, or one that is too short
@@ -23,30 +21,12 @@ target triple = "air64-apple-macosx15.0.0"
 define void @dxmt_ray_ask(i64 addrspace(1)* noalias nocapture readonly %asks, i32 addrspace(1)* noalias nocapture %answers, <3 x i32> %pos_v) local_unnamed_addr {
 entry:
   %i = extractelement <3 x i32> %pos_v, i32 0
-  %word = shl i32 %i, 2
+  %word = shl i32 %i, 1
   %word64 = zext i32 %word to i64
   %ask = getelementptr inbounds i64, i64 addrspace(1)* %asks, i64 %word64
-  %source_p = getelementptr inbounds i64, i64 addrspace(1)* %ask, i64 1
-  %counts_p = getelementptr inbounds i64, i64 addrspace(1)* %ask, i64 2
+  %counts_p = getelementptr inbounds i64, i64 addrspace(1)* %ask, i64 1
   %record = load i64, i64 addrspace(1)* %ask, align 8
-  %source = load i64, i64 addrspace(1)* %source_p, align 8
   %counts = load i64, i64 addrspace(1)* %counts_p, align 8
-  %to = inttoptr i64 %record to i32 addrspace(1)*
-  %from = inttoptr i64 %source to i32 addrspace(1)*
-  %copies = icmp ne i64 %source, 0
-  br i1 %copies, label %copy, label %copied
-
-copy:
-  %k = phi i64 [ 0, %entry ], [ %k_next, %copy ]
-  %from_p = getelementptr inbounds i32, i32 addrspace(1)* %from, i64 %k
-  %to_p = getelementptr inbounds i32, i32 addrspace(1)* %to, i64 %k
-  %v = load i32, i32 addrspace(1)* %from_p, align 4
-  store i32 %v, i32 addrspace(1)* %to_p, align 4
-  %k_next = add i64 %k, 1
-  %more = icmp ult i64 %k_next, 26
-  br i1 %more, label %copy, label %copied
-
-copied:
   %indirect = icmp ne i64 %counts, 0
   br i1 %indirect, label %count, label %look
 

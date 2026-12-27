@@ -14,9 +14,7 @@ namespace dxmt {
 // One launch for the kernel that asks. The layout is that of the helper.
 struct RayAsk {
   uint64_t record; // GPU address of the launch's D3D12_DISPATCH_RAYS_DESC
-  uint64_t source; // where the program has it, to be copied first, or 0
   uint64_t counts; // GPU address of an indirect launch's thread groups, or 0
-  uint64_t pad;
 };
 struct RayAnswer {
   uint32_t shader; // the first word of the identifier, 0 if nothing is launched

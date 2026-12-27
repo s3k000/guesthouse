@@ -107,7 +107,6 @@ struct List {
   std::vector<Table> tables = std::vector<Table>(6);
   std::deque<Segment> segments;
   std::deque<RayRecord> records;
-  std::deque<Desc> sources;                // an ExecuteIndirect's arguments
   std::deque<std::array<uint32_t, 3>> counts;
   std::vector<Command> before;
   std::vector<Event> log, expected;
@@ -144,13 +143,11 @@ struct List {
     d.rest[21] = ++serial;
     uint32_t id = serial;
     std::array<uint32_t, 3> *groups = nullptr;
-    Desc *source = nullptr;
     if (of(3)) {
       memcpy(&record, &d, sizeof(d));
-    } else {
-      source = &sources.emplace_back(d);
+    } else { // the expansion has copied it
+      memcpy(&record, &d, sizeof(d));
       groups = &counts.emplace_back(std::array<uint32_t, 3>{of(4), 1 + of(2), 1});
-      s.ask.source = reinterpret_cast<uint64_t>(source);
       s.ask.counts = reinterpret_cast<uint64_t>(groups);
     }
     // Launches change the pictures the next commands read.
@@ -166,10 +163,10 @@ struct List {
         log.push_back({id, kernel, value = value * 31 + kernel});
       CHECK(!record.foreign);
     };
-    plain.push_back([this, d, source, groups, id] {
+    plain.push_back([this, d, groups, id] {
       if (groups && !((*groups)[0] && (*groups)[1] && (*groups)[2]))
         return;
-      if (uint32_t shader = named(source ? *source : d))
+      if (uint32_t shader = named(d))
         expected.push_back({id, shader, value = value * 31 + shader});
     });
   }
