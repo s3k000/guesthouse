@@ -383,6 +383,19 @@ memory. It needs native airconv, no GPU and no Windows.
 `dxmt_command.metal` has changed with this: a library compiled from an older
 source clears the wrong slices. Direct3D 11 binds the whole depth, as before.
 
+## Copies and volume views in Windows
+
+`slices.exe` copies whole arrays, cubes, volumes and block formats, copies
+between depth and colour, and reads, writes, adds to, exchanges, measures and
+clears some of a volume's depth slices. It compares each byte with what
+Direct3D asks for, so `warp` has to pass, too. The largest texture has 64 texels
+a side and no shader has a loop.
+
+    aarch64-w64-mingw32-clang -std=c11 -O2 -Wall -Wextra -Werror \
+        dxmt-win/tests/slices.c -o slices.exe -ld3d12 -ld3dcompiler -ldxgi -ldxguid
+    slices.exe warp
+    slices.exe system
+
 ## Check texture copies between formats
 
 Metal has no copy between a depth format and a colour one. `CopyResource` and
