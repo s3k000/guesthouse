@@ -13,6 +13,7 @@ inline WMTResourceOptions operator|(WMTResourceOptions a, WMTResourceOptions b) 
   return WMTResourceOptions(uint64_t(a) | uint64_t(b));
 }
 #include "airconv_public.h"
+#include "d3d12_gpu_heap.hpp"
 #include <array>
 #include <cassert>
 #include <chrono>
@@ -51,7 +52,7 @@ struct Event {
   bool operator==(const Event &o) const { return !memcmp(this, &o, sizeof(o)); }
 };
 constexpr uint32_t kAsk = 1000, kExpand = 1001, kWriter = 2000; // pipelines; below 1000: ray kernels
-constexpr size_t kDrawHeapBytes = 65536;
+constexpr size_t kDrawHeapBytes = 0x40000; // d3d12_command_list_gs_compute.inc
 constexpr uint64_t kRootQwords = 3, kLockTable = 2;
 static uint32_t tables[8][8]; // shader records
 static std::vector<Event> ran;
@@ -243,7 +244,7 @@ struct MTLD3D12RootSignature : ID3D12RootSignature {
   static constexpr uint32_t NoHeapQword = ~0u;
   uint32_t UploadQwords = kRootQwords, ResourceHeapQword = NoHeapQword, SamplerHeapQword = NoHeapQword,
            LockTableQword = kLockTable, NumStaticSamplers = 1;
-  uint64_t samplers[4] = {77}, *EncodedStaticSamplers = samplers;
+  uint64_t samplers[4 * 2032] = {77}, *EncodedStaticSamplers = samplers;
 };
 struct MTLD3D12CommandSignature {
   struct ExpandOp { uint32_t SrcWord, DstWord, Words; };
@@ -305,13 +306,20 @@ struct CopyEncoderData : EncoderData {
   uint32_t what;
 };
 
-struct Allocator {
+// The driver's own heap, in its real blocks. What nobody wrote is 0x55.
+struct Allocator : GrowingGPUHeap<uint64_t, Allocator> {
+  std::deque<std::vector<uint64_t>> blocks;
+  bool
+  NewGPUHeapBlock(uint64_t size, uint64_t &buffer, void *&mapped, uint64_t &address) {
+    blocks.emplace_back(size / 8, 0x5555555555555555ull);
+    mapped = blocks.back().data();
+    buffer = address = uint64_t(mapped);
+    return true;
+  }
   std::deque<ComputeEncoderData> passes;
   std::deque<CopyEncoderData> copies;
   std::deque<std::vector<uint64_t>> arena;
   EncoderData *first = nullptr, *encoder_last = nullptr, *encoder_current = nullptr;
-  std::vector<uint64_t> heap = std::vector<uint64_t>(1 << 17);
-  uint64_t used = 0, gpu_heap_buffer_ = uint64_t(heap.data()), gpu_heap_buffer_address_ = gpu_heap_buffer_;
   std::vector<const uint32_t *> foreign;
 
   void
@@ -332,16 +340,6 @@ struct Allocator {
     e->cmd_tail = reinterpret_cast<wmtcmd_base *>(c);
     c->next.set(nullptr);
     return *c;
-  }
-  bool ReserveGPUHeap(uint64_t) { return true; }
-  std::tuple<void *, uint64_t>
-  AllocateGPUHeap(size_t bytes, size_t align) {
-    used = (used + align - 1) / align * align;
-    auto at = used;
-    used += bytes;
-    assert(used <= heap.size() * 8);
-    memset(reinterpret_cast<char *>(heap.data()) + at, 0xcc, bytes);
-    return {reinterpret_cast<char *>(heap.data()) + at, at};
   }
   ComputeEncoderData *InsertComputePassBeforeCurrent() { abort(); }
   void NoteGuard(const uint32_t *, uint64_t, bool) {}
@@ -374,7 +372,7 @@ struct List {
   ComputeEncoderData *expand_pass_ = nullptr;
   EncoderData *expand_before_ = nullptr;
 
-  explicit List(MTLD3D12Device *d) : device_(d) {}
+  explicit List(MTLD3D12Device *d) : device_(d) { CHECK(allocator.ResetGPUHeap()); }
   static bool HoistExpansions() { return false; }
   template <typename... T> void RecordPassSnapshot(T &&...) {}
   static void LogLargeDispatch(uint32_t, uint32_t, uint32_t, uint64_t, bool) {}
@@ -528,7 +526,11 @@ struct Program {
 
   void
   build() {
+    // The most samplers a root signature takes fill the heap's blocks quickly.
     static MTLD3D12RootSignature root;
+    root.NumStaticSamplers = of(4) ? 1 : 2032;
+    if (!of(4))
+      list.allocator.AllocateGPUHeap(kGPUHeapBlockSize - of(2 * kDrawHeapBytes) - 64, 16);
     list.rootsig_compute_ = &root;
     list.dirty_state_.set(DirtyState::ComputeRootArguments, DirtyState::ComputeRootSignature);
     for (uint32_t i = 0, n = 2 + of(80); i < n; ++i)
