@@ -174,9 +174,9 @@ static void gpu_finish(void)
 struct context { struct { BOOL wait; UINT fence; UINT64 value; unsigned after; } packets[256]; unsigned head, count; };
 static pthread_mutex_t kernel_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic UINT64 kernel_fences[64], app_fence;
-static _Atomic unsigned kernel_fence_count, faults, told, wrong_thread;
+static _Atomic unsigned kernel_fence_count, faults, told, on_own_thread;
 static _Atomic DWORD error_takes, back_again;
-static _Atomic BOOL app_removed, raises = TRUE, os_removed, background_fails, background_sleeps;
+static _Atomic BOOL app_removed, raises = TRUE, os_removed;
 static HANDLE app_event;
 
 static void kernel_run(struct context *c)
@@ -256,7 +256,7 @@ HRESULT umd12_error(UMD12_DEVICE *dev, HRESULT hr, const char *what)
 	}
 	pthread_mutex_lock(&kernel_lock);
 	told++;
-	wrong_thread += drivers_own;
+	on_own_thread += drivers_own;
 	app_removed = TRUE;
 	app_fence = ~0ull;
 	for (unsigned i = 0; raises && i < ARRAYSIZE(kernel_fences); i++)
@@ -265,25 +265,6 @@ HRESULT umd12_error(UMD12_DEVICE *dev, HRESULT hr, const char *what)
 	pthread_mutex_unlock(&kernel_lock);
 	SetEvent(app_event);
 	return hr;
-}
-
-static struct { void (*run)(void *); void *arg; } background;
-static void *background_main(void *unused) { background.run(background.arg); return unused; }
-
-static HRESULT queue_background(D3D12DDI_HRTDEVICE d, void (*run)(void *), void (*cancel)(void *), void *arg)
-{
-	pthread_t t;
-
-	(void)d, (void)cancel;
-	if (background_fails)
-		return E_FAIL;
-	if (background_sleeps)	// what Windows does on this driver: takes it and never runs it
-		return S_OK;
-	background.run = run;
-	background.arg = arg;
-	pthread_create(&t, NULL, background_main, NULL);
-	pthread_detach(t);
-	return S_OK;
 }
 
 BOOL umd12_async_on = TRUE;
@@ -310,13 +291,9 @@ static BOOL left;	// the kernel context was left alone
 static void create(void)
 {
 	static const D3DDDI_DEVICECALLBACKS kt = { create_sync, cpu_signal, gpu_wait, destroy_sync };
-	static const D3D12DDI_CORELAYER_DEVICECALLBACKS_0022 core = { queue_background };
-	static UMD12_ADAPTER adapter = { D3D12DDI_SUPPORTED_0062 };
 
 	dev = calloc(1, sizeof(*dev));
 	dev->kt = &kt;
-	dev->core = &core;
-	dev->adapter = &adapter;
 	q = calloc(1, sizeof(*q));
 	q->dev = dev;
 	q->inner = calloc(1, sizeof(*q->inner));
@@ -378,7 +355,7 @@ static BOOL program_waits(void)
 	later(lose_later);
 	BOOL woke = WaitForSingleObject(app_event, 20000) == WAIT_OBJECT_0;
 	destroy();
-	return woke && app_fence == ~0ull && told == 1 && !left;
+	return woke && app_fence == ~0ull && told == 1 && on_own_thread == 1 && !left;
 }
 
 // The inner queue gives the device up within the call, as for a ray tracing
@@ -386,7 +363,6 @@ static BOOL program_waits(void)
 // nothing after it but wait.
 static BOOL gives_up_in_the_call(void)
 {
-	background_sleeps = TRUE;
 	gives_up = TRUE;
 	create();
 	execute();
@@ -408,12 +384,10 @@ static BOOL drain_mode(void)
 
 static BOOL goes_before_the_report(void)
 {
-	background_fails = TRUE;
 	create();
 	execute();
 	app_signal(1);
-	later(lose_later);
-	Sleep(6000);
+	gpu_is_lost = TRUE;
 	destroy();
 	return app_fence == ~0ull && told == 1 && !left;
 }
@@ -422,7 +396,6 @@ static BOOL goes_before_the_report(void)
 static BOOL fence_stays_down(void)
 {
 	raises = FALSE;
-	background_fails = TRUE;
 	create();
 	execute();
 	app_signal(1);
@@ -467,6 +440,8 @@ static BOOL windows_removes(void)
 	return handed_over == before && dev->removed && told == 1;
 }
 
+static void *tells(void *unused) { umd12_queue_loss_report(dev); return unused; }
+
 // Another thread is about to tell the runtime. This one must not go on first.
 static BOOL two_tell(void)
 {
@@ -474,7 +449,7 @@ static BOOL two_tell(void)
 	error_takes = 500;
 	create();
 	gpu_is_lost = TRUE;
-	umd12_queue_loss_report(dev);
+	later(tells);
 	Sleep(100);
 	execute();
 	app_signal(1);
@@ -562,9 +537,9 @@ int main(void)
 			alarm(10);
 			BOOL ok = cases[i].run();
 
-			ok = ok && !faults && !wrong_thread;
+			ok = ok && !faults;
 			printf("%s %s: fence %lld, told %u, ordinary value too early %u, on the driver's thread %u\n",
-			       ok ? "ok  " : "FAIL", cases[i].name, (long long)app_fence, (unsigned)told, (unsigned)faults, (unsigned)wrong_thread);
+			       ok ? "ok  " : "FAIL", cases[i].name, (long long)app_fence, (unsigned)told, (unsigned)faults, (unsigned)on_own_thread);
 			_exit(!ok);
 		}
 		waitpid(child, &status, 0);
