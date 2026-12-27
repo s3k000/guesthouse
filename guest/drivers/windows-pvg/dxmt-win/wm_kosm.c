@@ -738,6 +738,9 @@ static bool region_new(struct ruxnwddm_escape_kosm_region *reg, const char *what
 	struct ruxnwddm_escape_kosm_region_free rf;
 	LONG st = 0;
 
+	// The kernel would pin memory that a hung helper never lets go of.
+	if (!ring_usable())
+		return false;
 	if (!pvg_kmt_kosm_escape(RUXNWDDM_ESCAPE_KOSM_REGION, reg, sizeof(*reg), &st)) {
 		pvg_log("FAILED: kosm region %s (%llu bytes, handle=%lu token=%016llx): status 0x%08lx", what,
 			(unsigned long long)reg->size, (unsigned long)reg->surface_handle,

@@ -303,11 +303,14 @@ static void nothing_goes_when_lost(void)
 	NSObject_release(commit(0));
 	while (!RuxnKosmGpuLost())
 		Sleep(200);
-	unsigned regions = mac_regions;
+	unsigned regions = mac_regions, asked = mac_region_asks;
 
 	for (int i = 0; i < 3; i++) {
 		reap();
 		Sleep(300);
 	}
 	check(mac_regions == regions, "memory given back behind the Mac's back");
+	for (int i = 0; i < 5; i++)
+		check(!new_buffer(20u << 20, false), "memory of a lost device");
+	check(mac_region_asks == asked, "the kernel was asked for memory nobody maps");
 }
