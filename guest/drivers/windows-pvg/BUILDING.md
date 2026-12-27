@@ -354,13 +354,19 @@ rasterizer through the same check. On Windows 11 build 26100 that one doesn't
 pass: it leaves out triangles smaller than a pixel behind a geometry shader and
 doesn't keep the order of ordered views everywhere.
 
-## Check typed DXIL resource accesses
+## Check typed DXIL and DXBC resource accesses
 
-After building native airconv, compile eight shaders and disassemble the
+After building native airconv, compile twelve shaders and disassemble the
 AIR. Six check floating-point, signed and unsigned integer conversions and
 native half precision. Two sample a colour texture and a shadow map from
 the same unbounded descriptor range, using both SampleCmpLevelZero and
 GatherCmp for the shadow map.
+
+The other four run translated float, signed and unsigned DXIL buffer
+copies and a DXBC copy on the CPU with Clang. A test double supplies the
+Metal texture reads and writes. It checks component order, default alpha, bounds, view size
+and element offsets beyond 64 MiB with both native and RGB32 descriptors.
+The test does not need a GPU.
 
     python3 dxmt-win/tests/check-typed.py ROOT OUT
 
