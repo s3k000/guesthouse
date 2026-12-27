@@ -7,6 +7,7 @@
 // ray-launch.py, which cuts the code out of the patched source.
 #include "../pvg_dispatch_guard.hpp"
 #include "../pvg_dxr_kernels.hpp"
+#include "../pvg_ray_known.hpp"
 #include "../pvg_ray_launch.hpp"
 #include "winemetal.h"
 inline WMTResourceOptions operator|(WMTResourceOptions a, WMTResourceOptions b) {
@@ -63,10 +64,13 @@ static unsigned gaveUp, afterwards; // how often, and command buffers since
 static unsigned handed;
 static unsigned failing; // this command buffer from now on ends with an error
 
+// The first four tables are one buffer that shaders may write, the others one
+// that only copies write.
 static void
 write_table(uint32_t constant) {
   tables[constant & 7][0] = (constant >> 3) % 7;
 }
+static uint32_t by_shader(uint32_t constant) { return constant & ~4u; }
 
 struct EncoderState {
   uint64_t pso = 0, buffers[32] = {};
@@ -87,7 +91,7 @@ struct EncoderState {
     } else if (pso == kWriter) {
       CHECK(root);
       if (root)
-        write_table(uint32_t(root[0]));
+        write_table(by_shader(uint32_t(root[0])));
     } else if (x && y && z) {
       auto *samplers = reinterpret_cast<const uint32_t *>(buffers[SM50_BINDING_INDEX_STATIC_SAMPLERS]);
       CHECK(root && samplers && group.width == 16 && group.height == 4);
@@ -112,10 +116,18 @@ struct EncoderState {
 
 // Another queue's thread comes in once, while this one waits for the GPU or a
 // kernel is made.
-static std::function<void()> whileWaiting, whileBuilding;
+static std::function<void()> whileWaiting, whileBuilding, whileEncoding;
+static thread_local bool visitor; // that other thread
 static void
 meanwhile(std::function<void()> &f) {
-  if (auto now = std::exchange(f, nullptr))
+  static std::mutex lock; // kernels are made on several threads
+  std::unique_lock guard(lock, std::defer_lock);
+  if (visitor)
+    return;
+  guard.lock();
+  auto now = std::exchange(f, nullptr);
+  guard.unlock();
+  if (now)
     now();
 }
 
@@ -205,15 +217,18 @@ struct ComputeCommandEncoder {
       }
   }
 };
-// Copies: one command that writes a table.
 struct BlitCommandEncoder {
   std::shared_ptr<Commands> to;
   void waitForFence(const Fence &) {}
   void updateFence(const Fence &) {}
   void endEncoding() {}
-  template <typename T> void
-  encodeCommands(const T *head) {
-    to->list.push_back([what = head->what](EncoderState &) { write_table(what); });
+  void
+  encodeCommands(const wmtcmd_blit_nop *head) {
+    for (auto *c = reinterpret_cast<const wmtcmd_base *>(head); c; c = static_cast<const wmtcmd_base *>(c->next.ptr))
+      if (WMTBlitCommandType(c->type) == WMTBlitCommandCopyFromBufferToBuffer)
+        to->list.push_back([p = *reinterpret_cast<const wmtcmd_blit_copy_from_buffer_to_buffer *>(c)](EncoderState &) {
+          memcpy(reinterpret_cast<void *>(p.dst + p.dst_offset), reinterpret_cast<void *>(p.src + p.src_offset), p.copy_length);
+        });
   }
 };
 struct CommandBuffer {
@@ -221,6 +236,7 @@ struct CommandBuffer {
   BlitCommandEncoder blitCommandEncoder() { return {commands}; }
   ComputeCommandEncoder
   computeCommandEncoder(bool) {
+    meanwhile(whileEncoding);
     commands->list.push_back(nullptr);
     return {commands, std::make_shared<bool>(true)};
   }
@@ -321,13 +337,17 @@ struct BufferAllocation {
   void *data = nullptr;
   uint64_t bytes = 0;
   BufferAllocation *current() { return this; }
+  uint32_t bits = 0;
   uint64_t gpuAddress() const { return uint64_t(data); }
-  obj_handle_t buffer() const { return uint64_t(data); }
+  WMT::Buffer buffer() const { return {uint64_t(data)}; }
+  void *mappedMemory(int) const { return data; }
   uint64_t length() const { return bytes; }
-  struct Flags { bool test(int) const { return false; } };
-  Flags flags() const { return {}; }
+  struct Flags { uint32_t bits; bool test(int f) const { return bits >> f & 1; } };
+  Flags flags() const { return {bits}; }
 };
-struct BufferAllocationFlag { static constexpr int CpuInvisible = 1; };
+struct BufferAllocationFlag { static constexpr int AllocatedOnHeap = 7, Upload = 9, ShaderWritable = 10; };
+static BufferAllocation shaderTables{tables[0], 4 * 32, 1u << BufferAllocationFlag::ShaderWritable},
+    copiedTables{tables[4], 4 * 32, 0};
 struct MTLD3D12Resource : ID3D12Resource { BufferAllocation *buffer = nullptr; };
 struct PassBindingSnapshot;
 struct PassResourceNode;
@@ -355,7 +375,29 @@ struct MTLD3D12Device {
   WMT::ComputePipelineState GetHelperKernel(const char *) { return {kAsk}; }
   DXRKernels<RayPipeline> &GetRayKernels() { return kernels; }
   uint64_t GetLockTableAddress() { return 5; }
-  BufferAllocation *LookupBufferByVA(uint64_t, uint64_t, uint64_t *) { return nullptr; }
+  std::deque<std::array<uint32_t, 8>> uploads;
+  std::map<obj_handle_t, BufferAllocation> byHandle;
+  RayKnown records;
+  bool trusted = true;
+  RayKnown &GetRayRecords() { return records; }
+  bool RaysTrusted() { return trusted; }
+  BufferAllocation *
+  LookupBufferByVA(uint64_t at, uint64_t size, uint64_t *offset) {
+    for (auto *b : {&shaderTables, &copiedTables})
+      if (at >= b->gpuAddress() && at + size <= b->gpuAddress() + b->bytes) {
+        *offset = at - b->gpuAddress();
+        return b;
+      }
+    return nullptr;
+  }
+  BufferAllocation *
+  LookupBufferByHandle(obj_handle_t h) {
+    std::lock_guard guard(buffers_lock);
+    auto i = byHandle.find(h);
+    return i == byHandle.end() ? nullptr : &i->second;
+  }
+  // The test itself writes the tables.
+  void reset() { records.gone(copiedTables.buffer().handle); }
   MTLD3D12Device &GetMTLDevice() { return *this; }
   WMT::Buffer
   newBuffer(WMTBufferInfo &info) {
@@ -372,13 +414,12 @@ struct StateObject : MTLD3D12StateObject {
   ID3D12RootSignature *ImplicitRoot() override { return nullptr; }
 };
 
-struct wmtcmd_blit_what {
-  wmtcmd_base head;
-  uint32_t what;
-};
 struct BlitEncoderData : EncoderData {
-  wmtcmd_blit_what cmd_head;
+  wmtcmd_blit_nop cmd_head;
+  wmtcmd_blit_copy_from_buffer_to_buffer copy;
 };
+struct OcclusionQueryResolveInfo { uint64_t resolve_dst; };
+struct OcclusionQueryResolveEncoderData : EncoderData { std::vector<OcclusionQueryResolveInfo> info; };
 
 // The driver's own heap, in its real blocks. What nobody wrote is 0x55.
 struct Allocator : GrowingGPUHeap<uint64_t, Allocator> {
@@ -477,7 +518,21 @@ struct List {
   Copy(uint32_t what) {
     auto &e = allocator.copies.emplace_back();
     e.type = EncoderType::Blit;
-    e.cmd_head.what = what;
+    // The program's upload memory: a table with its first word.
+    std::lock_guard guard(device_->buffers_lock);
+    auto &from = device_->uploads.emplace_back(std::array<uint32_t, 8>{(what >> 3) % 7});
+    auto handle = uint64_t(from.data());
+    device_->byHandle[handle] = {from.data(), 32, 1u << BufferAllocationFlag::Upload};
+    auto &to = what & 4 ? copiedTables : shaderTables;
+    memset(&e.cmd_head, 0, sizeof(e.cmd_head));
+    memset(&e.copy, 0, sizeof(e.copy));
+    e.cmd_head.type = WMTBlitCommandNop;
+    e.cmd_head.next.set(&e.copy);
+    e.copy.type = WMTBlitCommandCopyFromBufferToBuffer;
+    e.copy.src = handle;
+    e.copy.dst = to.buffer().handle;
+    e.copy.dst_offset = 32 * (what & 3);
+    e.copy.copy_length = 32;
     allocator.append(&e);
     list_current_encoder_type_ = EncoderType::Blit;
     ray_sequence_ = false;
@@ -512,6 +567,7 @@ public:
 
 #include "ray-queue.inc"
 #include "d3d12_command_queue_rays.inc"
+#include "d3d12_command_queue_known.inc"
 
   explicit MTLD3D12CommandQueueImpl(MTLD3D12Device *d) : device_(d) { queue_.places = &inflight_cmdbuf_count_; }
 
@@ -621,7 +677,7 @@ struct Program {
         list.SetPipelineState(&writer);
         object = 0;
         list.Dispatch(1, 1, 1);
-        plain.push_back([c = constant](std::vector<Event> &) { write_table(c); });
+        plain.push_back([c = constant](std::vector<Event> &) { write_table(by_shader(c)); });
         break;
       }
       case 3:
@@ -688,6 +744,7 @@ main() {
       c(expected);
     for (int again = 0; again < 2; ++again) {
       memcpy(tables, start, sizeof(tables));
+      device.reset();
       ran.clear();
       handed = 0;
       MTLD3D12CommandQueueImpl queue(&device);
@@ -700,12 +757,44 @@ main() {
     for (auto *f : p.list.allocator.foreign)
       CHECK(!*f);
   }
+  // As a game does it: each picture copies its table and launches from it. Only
+  // the first time is anything asked. Without the plan, for each launch.
+  for (bool trusted : {true, false}) {
+    device.reset();
+    device.trusted = trusted;
+    MTLD3D12CommandQueueImpl queue(&device);
+    for (uint32_t picture = 0; picture < 50; ++picture) {
+      List list(&device);
+      static MTLD3D12RootSignature root;
+      list.rootsig_compute_ = &root;
+      list.dirty_state_.set(DirtyState::ComputeRootArguments, DirtyState::ComputeRootSignature);
+      for (uint32_t t = 4; t < 8; ++t)
+        list.Copy(t | (1 + (picture + t) % 3) << 3);
+      list.SetPipelineState1(&several);
+      for (uint32_t t = 4; t < 8; ++t) {
+        D3D12_DISPATCH_RAYS_DESC d{};
+        d.RayGenerationShaderRecord = {uint64_t(tables[t]), 32};
+        d.Width = d.Height = d.Depth = 1 + t;
+        list.Barrier();
+        list.DispatchRays(&d);
+      }
+      ran.clear();
+      handed = 0;
+      queue.Execute({list.allocator.first});
+      queue.Finish();
+      CHECK(ran.size() == 4 && handed == (trusted ? 1 : 5));
+      for (uint32_t i = 0; i < ran.size(); ++i)
+        CHECK(ran[i].kernel == 1 + (picture + 4 + i) % 3 && ran[i].width == 5 + i);
+    }
+    device.trusted = true;
+  }
   // Two queues, and the second begins in the middle of the first one's call. The
   // same list on both: each runs as a whole.
   auto second = [](MTLD3D12Device &d, MTLD3D12CommandQueueImpl &queue, EncoderData *list, std::thread &thread, bool mayWait) {
     return [&d, &queue, list, &thread, mayWait] {
       auto done = std::make_shared<std::atomic<bool>>(false);
       thread = std::thread([&queue, list, done] {
+        visitor = true;
         queue.Execute({list});
         *done = true;
       });
@@ -727,6 +816,7 @@ main() {
       for (auto &c : p.plain)
         c(expected);
     memcpy(tables, start, sizeof(tables));
+    device.reset();
     ran.clear();
     MTLD3D12CommandQueueImpl one(&device), two(&device);
     std::thread thread;
@@ -740,6 +830,57 @@ main() {
     CHECK(ran == expected);
   }
   CHECK(together > 300);
+  // The second queue writes a table the first one's plan has read: after the
+  // plan, and while a kernel is made that only a question brought up. The first
+  // launch is of table 1, which a shader writes, the second of table 5.
+  for (int when = 0; when < 2; ++when) {
+    MTLD3D12Device fresh;
+    StateObject object;
+    DXRParts parts;
+    for (uint8_t id : {1, 2, 3}) {
+      parts.libraries.push_back(fresh.kernels.library(&id, 1));
+      parts.shaders.push_back({uint32_t(parts.libraries.size() - 1), id, id});
+    }
+    for (uint32_t id : {1, 2, 3})
+      object.variant.each[id] = fresh.kernels.kernel(parts, id, "", 0);
+    CHECK(fresh.kernels.build(object.variant.each[1]));
+    static MTLD3D12RootSignature root;
+    List list(&fresh), copies(&fresh);
+    list.rootsig_compute_ = &root;
+    list.dirty_state_.set(DirtyState::ComputeRootArguments, DirtyState::ComputeRootSignature);
+    list.Copy(5 | 1 << 3);
+    copies.Copy(5 | 3 << 3);
+    list.SetPipelineState1(&object);
+    for (uint32_t t : {1, 5}) {
+      if (!when && t == 1)
+        continue;
+      D3D12_DISPATCH_RAYS_DESC d{};
+      d.RayGenerationShaderRecord = {uint64_t(tables[t]), 32};
+      d.Width = d.Height = d.Depth = t;
+      list.Barrier();
+      list.DispatchRays(&d);
+    }
+    memset(tables, 0, sizeof(tables));
+    tables[1][0] = 2;
+    ran.clear();
+    MTLD3D12CommandQueueImpl one(&fresh), two(&fresh);
+    std::thread thread;
+    auto &hook = when ? whileBuilding : whileEncoding;
+    hook = second(fresh, two, copies.allocator.first, thread, !when);
+    one.Execute({list.allocator.first});
+    CHECK(!hook);
+    thread.join();
+    one.Finish();
+    two.Finish();
+    // Written before the launch, the table names another shader, and that runs.
+    std::vector<uint32_t> kernels;
+    for (auto &e : ran)
+      kernels.push_back(e.kernel);
+    CHECK(kernels == (when ? std::vector<uint32_t>{2, 3} : std::vector<uint32_t>{1}));
+    CHECK(tables[5][0] == 3);
+    for (auto *f : list.allocator.foreign)
+      CHECK(!*f);
+  }
   // While a kernel is made the second queue goes on, here with copies that
   // write the tables. No launch may meet a record that is not its kernel's.
   unsigned built = 0;
@@ -786,6 +927,9 @@ main() {
     p.build();
     for (uint32_t i = 0; i < 8; ++i)
       tables[i][0] = i % 5;
+    uint32_t start[8][8];
+    memcpy(start, tables, sizeof(tables));
+    device.reset();
     ran.clear();
     failing = 1;
     MTLD3D12CommandQueueImpl queue(&device);
@@ -793,8 +937,14 @@ main() {
     if (handed > 0 && gaveUp) {
       ++errors;
       CHECK(gaveUp == 1);
-      for (auto &e : ran)
-        CHECK(e.kernel == 4); // the object with one shader asks nothing
+      // What ran was known, or its object has one shader: a part of the list.
+      std::vector<Event> all;
+      memcpy(tables, start, sizeof(tables));
+      for (auto &c : p.plain)
+        c(all);
+      CHECK(ran.size() < all.size() || ran == all);
+      for (size_t i = 0; i < ran.size() && i < all.size(); ++i)
+        CHECK(ran[i] == all[i]);
     }
     queue.Finish();
     failing = gaveUp = afterwards = 0;
@@ -819,6 +969,7 @@ main() {
     p.build();
     for (uint32_t i = 0; i < 8; ++i)
       tables[i][0] = i % 5;
+    broken.reset();
     ran.clear();
     gaveUp = afterwards = 0;
     // Three lists in one call. Nothing more is encoded once the device is given

@@ -42,20 +42,35 @@ static_assert(offsetof(RayRecord, foreign) == 104 && sizeof(RayRecord) == 112);
 //     is not there yet, and then says again; false: none can be made
 //   Kernel kernel(Segment &, uint32_t shader)             an empty one: the
 //     program's table names no such shader
+//   bool known(uint32_t index, uint32_t &shader)          nobody need ask for the
+//     index-th launch of the pass, and its kernel is there
+//   void learn(uint32_t index, uint32_t shader)           what the GPU said
 //   void launch(Segment &, Kernel &)                      the launch
 //   void rest(Segment &)                                  what stands behind it
 // False: the rest must not run.
 template <typename Kernel, typename Segment, typename Ops>
 bool
 EncodeRayLaunches(Segment *first, Ops &ops) {
+  uint32_t index = 0, shader = 0;
+  auto launch = [&](Segment *s, uint32_t shader) {
+    if (Kernel kernel = shader ? ops.kernel(*s, shader) : Kernel{})
+      ops.launch(*s, kernel);
+    ops.rest(*s);
+  };
   for (Segment *s = first; s;) {
+    if (ops.known(index, shader)) {
+      launch(s, shader);
+      s = s->next;
+      ++index;
+      continue;
+    }
     Segment *group[kMostRayAsks];
     RayAnswer answers[kMostRayAsks] = {};
     uint32_t n = 0;
     do {
       group[n++] = s;
       s = s->next;
-    } while (s && s->beside && n < kMostRayAsks);
+    } while (s && s->beside && n < kMostRayAsks); // a known one costs nothing more here
     // While a kernel is made other queues go on and may change a record. That
     // ends: each time round there is one kernel more.
     for (bool again = true; again;) {
@@ -66,11 +81,10 @@ EncodeRayLaunches(Segment *first, Ops &ops) {
         if (!answers[i].given || (answers[i].shader && !ops.build(*group[i], answers[i].shader, again)))
           return false;
     }
-    for (uint32_t i = 0; i < n; ++i) {
-      if (Kernel kernel = answers[i].shader ? ops.kernel(*group[i], answers[i].shader) : Kernel{})
-        ops.launch(*group[i], kernel);
-      ops.rest(*group[i]);
-    }
+    for (uint32_t i = 0; i < n; ++i)
+      ops.learn(index + i, answers[i].shader);
+    for (uint32_t i = 0; i < n; ++i, ++index)
+      launch(group[i], answers[i].shader);
   }
   return true;
 }
