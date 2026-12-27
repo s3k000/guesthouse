@@ -203,6 +203,14 @@ dxil('dxil_lock64', 'uav.rts', 'declare i64 @dx.op.atomicBinOp.i64(i32, %dx.type
   %c = add i32 0, 0''', uavs(5))
 # A read one slice further on. No HLSL gives a UAV an offset, but DXIL can.
 dxil('dxil_offset', 'uav.rts', '', HANDLES.format(1, 1) + LOAD.format('undef', '1') + '  %a = add i32 0, 0\n  %c = add i32 0, 0', uavs(5))
+# No offset moves the index of an array: with one and without, the same code.
+arrays = []
+for name, offset in (('dxil_array', '1'), ('dxil_array_plain', 'undef')):
+    dxil(name, 'uav.rts', '', HANDLES.format(1, 1) + LOAD.format('undef', offset) + '  %a = add i32 0, 0\n  %c = add i32 0, 0',
+         uavs(5).replace('!"volume", i32 0, i32 0, i32 1, i32 4,', '!"array", i32 0, i32 0, i32 1, i32 7,'))
+    arrays.append((out / (name + '.ll')).read_text().replace(name, 'array'))
+array_kept = 'texture_2d_array' in arrays[0] and arrays[0] == arrays[1]
+print('ok   ' if array_kept else 'FAIL ', 'a layer of an array: DXIL, a read with an offset', sep='')
 # A shader resource view has another second word and always shows the whole volume.
 dxil('dxil_srv', 'srv.rts', '', HANDLES.format(0, 0) + LOAD.format('0', '0') + '  %a = add i32 0, 0\n  %c = add i32 0, 0',
      '''!2 = !{!3, !4, null, null}
@@ -263,4 +271,5 @@ subprocess.run([os.environ.get('HOST_CXX', '/usr/bin/clang++'), '-std=c++20', '-
                                        dxmt / 'include/native/windows', tools / 'airconv-mac/directx')),
                 here / 'volume_view_test.cpp', *(out / (n + '.ll') for n in ('dxil_uav', 'dxil_uav64', 'dxil_lock64', 'dxil_offset', 'dxil_srv', 'dxbc_uav')),
                 '-o', out / 'volumes'], check=True)
-sys.exit(subprocess.run([(out / 'volumes').resolve()], timeout=60).returncode)
+code = subprocess.run([(out / 'volumes').resolve()], timeout=60).returncode
+sys.exit(code or not array_kept)

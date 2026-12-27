@@ -1,0 +1,17 @@
+diff --git a/src/airconv/nt/dxil_converter_base.cpp b/src/airconv/nt/dxil_converter_base.cpp
+index 6d131eb..60afe75 100644
+--- a/src/airconv/nt/dxil_converter_base.cpp
++++ b/src/airconv/nt/dxil_converter_base.cpp
+@@ -1587,10 +1587,10 @@ Converter::EmitTextureLoad(CallInst &Call) {
+   int32_t O1 = tryGetI32(Call.getArgOperand(7));
+   int32_t O2 = tryGetI32(Call.getArgOperand(8));
+
+   auto *Slice2 = *C2;
+-  if (Handle->resource_class == ResourceClass::UAV) {
+-    // The offset counts before the view's bounds do.
++  if (Handle->resource_class == ResourceClass::UAV && Descriptor->ResourceKindLogical == Texture::texture3d) {
++    // The offset counts before the view's bounds do. An array's index takes none.
+     Slice2 = UavSlice(*Descriptor, AddOffsetIfNeeded(*C2, O2));
+     O2 = 0;
+   }
+   auto Address = BuildRwAddress(Descriptor->ResourceKindLogical, *C0, *C1, Slice2, *MipOrSampleIndex, O0, O1, O2);
