@@ -550,6 +550,10 @@ for arch in arm64 x64; do
 		"$src/d3d12rt_review1.c" "$src/d3d12rt_review2.c" "$src/d3d12rt_review3.c" \
 		"$src/d3d12rt_bench.c" "$src/d3d12rt_bench2.c" "$src/d3d12rt_win.c" \
 		-o "$out/obj/d3d12rt$suffix.exe" -ld3d12 -ldxgi -ldxguid -luser32 -lpsapi -lm
+	"$arch_cc" -std=c11 -O2 -Wall -Wextra -Werror -mconsole -I"$src" \
+		"$src/d3d12wicked.c" "$src/d3d12wicked_uav.c" "$src/d3d12wicked_pull.c" \
+		"$src/d3d12wicked_pass.c" "$src/d3d12wicked_repro.c" "$src/d3d12wicked_alias.c" \
+		-o "$out/obj/d3d12wicked$suffix.exe" -ld3d12 -ldxgi -ldxguid -lm
 	build_d3d12more "$arch_cc" "$suffix"
 done
 "$cc" -O2 -Wall -Wextra -Werror -mconsole "$src/d3d9tri.c" -o "$out/obj/d3d9tri.exe" \
@@ -589,6 +593,7 @@ cp "$d3d11_dll" "$d3d12_dll" "$dxgi_dll" "$out/obj/winemetal.dll" \
 	"$out/obj/d3d12logic.exe" "$out/obj/d3d12logic-x64.exe" \
 	"$out/obj/d3d12conservative.exe" "$out/obj/d3d12conservative-x64.exe" \
 	"$out/obj/d3d12rt.exe" "$out/obj/d3d12rt-x64.exe" \
+	"$out/obj/d3d12wicked.exe" "$out/obj/d3d12wicked-x64.exe" \
 	"$out/obj/d3d12more.exe" "$out/obj/d3d12more-x64.exe" \
 	"$out/obj/d3d9tri.exe" "$out/obj/d3d9tri-x64.exe" \
 	"$out/obj/d3d12multi.exe" "$out/obj/d3d12multi-x64.exe" \
