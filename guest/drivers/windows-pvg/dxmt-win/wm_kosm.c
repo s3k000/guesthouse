@@ -39,7 +39,7 @@ struct slab_block {
 struct wm_kosm_slab {
 	bool used;
 	bool streams;
-	uint64_t empty_since, empty_after;	// a time, a commit
+	uint64_t empty_since, empty_after, empty_told;	// a time, a commit, a place in the ring
 	uint32_t region_id;
 	uint32_t region_serial;
 	uint32_t size;
@@ -64,6 +64,7 @@ struct retire_item {
 	struct wm_kosm_slab *slab;
 	uint32_t offset;
 	uint32_t length;
+	uint64_t told;	// RETIRE_REGION: where the ring ended when all on it had gone
 };
 
 // Whether this process has its context: set once, by wm_kosm_try_open.
@@ -430,13 +431,19 @@ static bool ring_read_soon(uint64_t until)
 
 // The Mac reads the kernel's ring, with the regions that go, before this one.
 // So a region goes only when the Mac has read of all objects that went before
-// it: a texture may lie on it. Never, once nothing is told any more: the kernel
-// takes everything back when the process ends.
-static bool destroys_read(void)
+// it: a texture may lie on it. *told is where in the ring that is, NOT_TOLD
+// until this is asked for the first time, which is when they all are in the
+// ring. It must not move with what goes later: something does in every frame.
+// Never, once nothing is told any more: the kernel takes everything back when
+// the process ends.
+#define NOT_TOLD UINT64_MAX
+static bool destroys_read(uint64_t *told)
 {
-	if (destroys_end > published)
+	if (*told == NOT_TOLD)
+		*told = destroys_end;
+	if (*told > published)
 		wm_kosm_publish();
-	return ring_usable() && __atomic_load_n(&hdr->ring_tail, __ATOMIC_ACQUIRE) >= destroys_end;
+	return ring_usable() && __atomic_load_n(&hdr->ring_tail, __ATOMIC_ACQUIRE) >= *told;
 }
 
 // winemetal's one lock is let go while a thread sleeps for the Mac. That can

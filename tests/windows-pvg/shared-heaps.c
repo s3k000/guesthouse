@@ -105,7 +105,8 @@ static uint64_t next_commit_no, completed, ticks = 1000, avail = 4096ull * M;
 static unsigned uncommitted_work_cbs;
 static bool ring_full;	// too little room to tell of what is freed
 static bool wm_kosm_ring_spare(void) { return !ring_full; }
-static bool destroys_read(void) { return true; }
+#define NOT_TOLD UINT64_MAX
+static bool destroys_read(uint64_t *told) { return *told = 0, true; }
 void wm_kosm_destroy_id_now(uint32_t id);
 
 static uint64_t wm_kosm_completed(void) { return completed; }

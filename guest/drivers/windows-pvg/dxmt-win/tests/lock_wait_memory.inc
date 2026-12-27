@@ -370,3 +370,46 @@ static void memory_that_never_fits(void)
 	}
 	check(mac_region_asks == asked, "memory made that nobody can use");
 }
+
+// A game that runs on: each frame a commit, an object that goes, and 5 MiB that
+// go while the next are made. A level's memory has just become free. All of it
+// comes back meanwhile, not only once the game rests.
+static void steady_game(void)
+{
+	enum { FRAMES = 400 };
+	obj_handle_t level[12], buffer = 0, fence = 0, last = 0;
+	unsigned before, most = 0;
+
+	NSObject_release(new_buffer(1000, false));
+	NSObject_release(commit(0));
+	mac_check_quiet();
+	before = mac_regions;
+	for (int i = 0; i < 12; i++) {
+		struct WMTHeapInfo heap = { .size = 4u << 20 };
+
+		level[i] = i < 8 ? new_buffer(4u << 20, false) : i < 10 ? texture_over_bytes(4u << 20) : MTLDevice_newHeap(0, &heap);
+	}
+	for (int i = 0; i < 12; i++)
+		NSObject_release(level[i]);
+	for (unsigned frame = 0; frame < FRAMES; frame++) {
+		obj_handle_t cb = commit(0), old = buffer;
+
+		buffer = frame & 1 ? texture_over_bytes(5u << 20) : new_buffer(5u << 20, false);
+		NSObject_release(old);
+		NSObject_release(fence);
+		fence = MTLDevice_newFence(0);
+		if (last)	// as a program does, by its fence
+			while (MTLCommandBuffer_status(last) != WMTCommandBufferStatusCompleted)
+				Sleep(1);
+		NSObject_release(last);
+		last = cb;
+		Sleep(16);
+		if (frame > FRAMES / 2 && mac_regions > most)
+			most = mac_regions;
+	}
+	printf("     %u regions before, at most %u in the second half\n", before, most);
+	check(most <= before + 5, "memory of a game that runs on stays");
+	NSObject_release(last);
+	NSObject_release(buffer);
+	NSObject_release(fence);
+}

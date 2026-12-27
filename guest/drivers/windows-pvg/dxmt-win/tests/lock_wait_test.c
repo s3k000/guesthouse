@@ -793,6 +793,7 @@ int main(int argc, char **argv)
 		{ "memory that never fits", memory_that_never_fits },
 		{ "little room in the ring", little_room },
 		{ "the Mac is told without a commit", told_without_a_commit },
+		{ "a game that runs on", steady_game },
 		{ "the process ends during a build", process_that_ends, true },
 		{ "everything at once", everything_at_once },
 	};

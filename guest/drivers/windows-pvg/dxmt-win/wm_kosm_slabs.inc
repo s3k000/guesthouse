@@ -43,11 +43,11 @@ void wm_kosm_region_free_deferred(uint32_t region, uint32_t serial, uint64_t aft
 	if (after_commit < ids_after)
 		after_commit = ids_after;
 	struct retire_item it = { .kind = RETIRE_REGION, .after_commit = after_commit,
-				  .id = region, .serial = serial };
+				  .id = region, .serial = serial, .told = NOT_TOLD };
 
 	if (!region)
 		return;
-	if (wm_kosm_completed() >= after_commit && !retire_count && destroys_read())
+	if (wm_kosm_completed() >= after_commit && !retire_count && destroys_read(&it.told))
 		region_free_now(region, serial);
 	else
 		queue_retire(&it);
@@ -115,6 +115,7 @@ static void note_empty_slab(struct wm_kosm_slab *s)
 	if (s->used && s->free_count == 1 && !s->free[0].offset && s->free[0].length == s->size) {
 		s->empty_since = GetTickCount64() + 1; // Zero means in use.
 		s->empty_after = ids_after;
+		s->empty_told = NOT_TOLD;
 		slabs_empty = true;
 	}
 }
@@ -133,7 +134,7 @@ static void trim_slabs(uint64_t done)
 {
 	uint64_t now = GetTickCount64();
 
-	if (now < next_slab_check || !destroys_read())
+	if (now < next_slab_check)
 		return;
 	next_slab_check = now + 250;
 	bool pressure = heap_slabs && heap_memory_low();
@@ -145,7 +146,7 @@ static void trim_slabs(uint64_t done)
 
 		if (!s->used || !s->empty_since)
 			continue;
-		if (done < s->empty_after ||
+		if (done < s->empty_after || !destroys_read(&s->empty_told) ||
 		    (heap ? !pressure && now + 1 - s->empty_since < HEAP_IDLE_MS : count_slabs_kind(s->streams) <= 1) ||
 		    !region_free_now(s->region_id, s->region_serial)) {
 			slabs_empty = true;
@@ -180,7 +181,7 @@ static bool reap_retires(uint64_t done)
 		if (now && it.kind == RETIRE_ID)
 			now = all_told = all_told && wm_kosm_ring_spare();
 		else if (now && it.kind == RETIRE_REGION)
-			now = all_told && destroys_read();
+			now = all_told && destroys_read(&it.told);
 		if (!now) {
 			if (it.after_commit < retire_earliest)
 				retire_earliest = it.after_commit;
