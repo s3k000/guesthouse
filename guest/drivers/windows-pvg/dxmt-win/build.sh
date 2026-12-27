@@ -553,6 +553,8 @@ for arch in arm64 x64; do
 	"$arch_cc" -std=c11 -O2 -Wall -Wextra -Werror -mconsole -I"$src" \
 		"$src/d3d12wicked.c" "$src/d3d12wicked_uav.c" "$src/d3d12wicked_pull.c" \
 		"$src/d3d12wicked_pass.c" "$src/d3d12wicked_repro.c" "$src/d3d12wicked_alias.c" \
+		"$src/d3d12wicked_alias256.c" "$src/d3d12wicked_vpull.c" "$src/d3d12wicked_bccube.c" \
+		"$src/d3d12wicked_rgb32.c" \
 		-o "$out/obj/d3d12wicked$suffix.exe" -ld3d12 -ldxgi -ldxguid -lm
 	build_d3d12more "$arch_cc" "$suffix"
 done

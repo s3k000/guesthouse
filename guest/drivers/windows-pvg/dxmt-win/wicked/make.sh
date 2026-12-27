@@ -69,6 +69,36 @@ else
 	"$dxc" -Wno-conversion -T ps_6_0 -E ps_pull_256m           -Fo "$cso_dir/wk_ps_pull_256m.cso"     "$here/repro_scene.hlsl" > /dev/null
 	"$dxc" -Wno-conversion -T ps_6_0 -E ps_pull_256m_id        -Fo "$cso_dir/wk_ps_pull_256m_id.cso"  "$here/repro_scene.hlsl" > /dev/null
 	"$dxc" -Wno-conversion -T cs_6_0 -E cs_probe_256m          -Fo "$cso_dir/wk_cs_probe_256m.cso"    "$here/repro_scene.hlsl" > /dev/null
+
+	# round 2: 256 MiB placed alias matrix, exact vertex pulling, bindless BC/cube/placed tex
+	"$dxc" -Wno-conversion -T cs_6_0 -E cs_alias_root_read     -Fo "$cso_dir/wk_cs_alias_root_read.cso"  "$here/alias_256m.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T cs_6_0 -E cs_alias_root_write    -Fo "$cso_dir/wk_cs_alias_root_write.cso" "$here/alias_256m.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T cs_6_0 -E cs_alias_desc_srv      -Fo "$cso_dir/wk_cs_alias_desc_srv.cso"   "$here/alias_256m.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T cs_6_0 -E cs_alias_desc_uav      -Fo "$cso_dir/wk_cs_alias_desc_uav.cso"   "$here/alias_256m.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T cs_6_0 -E cs_alias_ind_dispatch  -Fo "$cso_dir/wk_cs_alias_ind_disp.cso"   "$here/alias_256m.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T cs_6_0 -E cs_alias_bindless_srv  -Fo "$cso_dir/wk_cs_alias_bl_srv.cso"     "$here/alias_256m.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T cs_6_0 -E cs_alias_bindless_uav  -Fo "$cso_dir/wk_cs_alias_bl_uav.cso"     "$here/alias_256m.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T vs_6_0 -E vs_alias_vb            -Fo "$cso_dir/wk_vs_alias_vb.cso"         "$here/alias_256m.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T ps_6_0 -E ps_alias_vb            -Fo "$cso_dir/wk_ps_alias_vb.cso"         "$here/alias_256m.hlsl" > /dev/null
+
+	"$dxc" -Wno-conversion -T vs_6_0 -E vs_wk_exact_fwd        -Fo "$cso_dir/wk_vs_wk_exact_fwd.cso"     "$here/vertex_pull_exact.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T ps_6_0 -E ps_wk_exact_fwd        -Fo "$cso_dir/wk_ps_wk_exact_fwd.cso"     "$here/vertex_pull_exact.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T vs_6_0 -E vs_wk_exact_prepass    -Fo "$cso_dir/wk_vs_wk_exact_pre.cso"     "$here/vertex_pull_exact.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T ps_6_0 -E ps_wk_exact_prepass    -Fo "$cso_dir/wk_ps_wk_exact_pre.cso"     "$here/vertex_pull_exact.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T cs_6_0 -E cs_wk_exact_vis        -Fo "$cso_dir/wk_cs_wk_exact_vis.cso"     "$here/vertex_pull_exact.hlsl" > /dev/null
+
+	"$dxc" -Wno-conversion -T vs_6_0 -E vs_bc_fs               -Fo "$cso_dir/wk_vs_bc_fs.cso"            "$here/bindless_bc_cube.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T ps_6_0 -E ps_bc_grid             -Fo "$cso_dir/wk_ps_bc_grid.cso"          "$here/bindless_bc_cube.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T cs_6_0 -E cs_bc_probe            -Fo "$cso_dir/wk_cs_bc_probe.cso"         "$here/bindless_bc_cube.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T cs_6_0 -E cs_alias_tex_fill      -Fo "$cso_dir/wk_cs_alias_tex_fill.cso"   "$here/bindless_bc_cube.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T ps_6_0 -E ps_alias_tex_sample    -Fo "$cso_dir/wk_ps_alias_tex_sample.cso" "$here/bindless_bc_cube.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T ps_6_0 -E ps_cube_face_fill      -Fo "$cso_dir/wk_ps_cube_face_fill.cso"   "$here/bindless_bc_cube.hlsl" > /dev/null
+
+	"$dxc" -Wno-conversion -T cs_6_0 -E cs_rgb32_ord           -Fo "$cso_dir/wk_cs_rgb32_ord.cso"        "$here/rgb32_tbuffer.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T cs_6_0 -E cs_rgb32_bl            -Fo "$cso_dir/wk_cs_rgb32_bl.cso"         "$here/rgb32_tbuffer.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T cs_6_6 -E cs_rgb32_sm66          -Fo "$cso_dir/wk_cs_rgb32_sm66.cso"       "$here/rgb32_tbuffer.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T vs_6_0 -E vs_rgb32_pull          -Fo "$cso_dir/wk_vs_rgb32_pull.cso"       "$here/rgb32_tbuffer.hlsl" > /dev/null
+	"$dxc" -Wno-conversion -T ps_6_0 -E ps_rgb32_pull          -Fo "$cso_dir/wk_ps_rgb32_pull.cso"       "$here/rgb32_tbuffer.hlsl" > /dev/null
 fi
 
 python3 "$here/pack_headers.py" "$cso_dir" "$here"

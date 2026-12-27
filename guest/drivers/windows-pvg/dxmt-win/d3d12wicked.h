@@ -117,5 +117,9 @@ int wk_case_ib_placed_alias(struct wk_ctx *c);
 int wk_case_pull_copyq_256m(struct wk_ctx *c);
 int wk_case_depth_copy_typeless(struct wk_ctx *c);
 int wk_case_depth_msaa_resolve(struct wk_ctx *c);
+int wk_case_alias_256m_all(struct wk_ctx *c);
+int wk_case_wicked_vertex_pull(struct wk_ctx *c);
+int wk_case_bindless_bc_cube(struct wk_ctx *c);
+int wk_case_rgb32_tbuffer(struct wk_ctx *c);
 
 #endif

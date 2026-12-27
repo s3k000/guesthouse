@@ -597,6 +597,10 @@ static const struct wk_case wk_cases[] = {
 	{ "depth_copy_typeless", wk_case_depth_copy_typeless },
 	{ "mrt_pass",            wk_case_mrt_pass },
 	{ "wave_ops",            wk_case_wave_ops },
+	{ "alias_256m_all",      wk_case_alias_256m_all },
+	{ "wicked_vertex_pull",  wk_case_wicked_vertex_pull },
+	{ "bindless_bc_cube",    wk_case_bindless_bc_cube },
+	{ "rgb32_tbuffer",       wk_case_rgb32_tbuffer },
 	/* Opt-in isolated case (refused by kosm op 0x43 error 4 on A-system10): */
 	{ "depth_msaa_resolve",  wk_case_depth_msaa_resolve },
 };
