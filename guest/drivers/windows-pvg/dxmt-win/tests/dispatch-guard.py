@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 """Run the two kernels that bound GPU-written dispatch sizes on the CPU.
 
-python3 dispatch-guard.py ROOT OUT [SHADER.dxbc NUMBER], after airconv-build.sh ROOT llvm_mac.
+python3 dispatch-guard.py ROOT OUT [SHADER.dxbc NUMBER], after airconv-build.sh ROOT llvm_mac
+and dxmt-win/build.sh ROOT, whose patched DXMT holds the list code that is run as well.
 With a dumped shader it also checks the number the log gives it."""
 from pathlib import Path
 import os
@@ -27,7 +28,8 @@ define void @run_{name}({args}, i32 %i) {{
 }}
 """
 (out / 'guard.ll').write_text(ir)
-subprocess.run([os.environ.get('HOST_CXX', '/usr/bin/clang++'), '-std=c++20', '-Wall', '-Wextra', '-Werror',
-                '-Wno-override-module', '-fsanitize=address,undefined', here / 'dispatch_guard_test.cpp',
-                '-x', 'ir', out / 'guard.ll', '-o', out / 'guard'], check=True)
-subprocess.run([(out / 'guard').resolve(), *sys.argv[3:]], check=True, timeout=60)
+for name, extra in (('guard', sys.argv[3:]), ('list', [])):
+    subprocess.run([os.environ.get('HOST_CXX', '/usr/bin/clang++'), '-std=c++20', '-Wall', '-Wextra', '-Werror',
+                    '-Wno-override-module', '-fsanitize=address,undefined', '-I', root / 'build/dxmt-win/src/src/d3d12',
+                    here / f'dispatch_{name}_test.cpp', '-x', 'ir', out / 'guard.ll', '-o', out / name], check=True)
+    subprocess.run([(out / name).resolve(), *extra], check=True, timeout=60)

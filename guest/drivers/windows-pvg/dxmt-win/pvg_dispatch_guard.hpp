@@ -28,7 +28,7 @@ struct DispatchGuardSlot {
 };
 static_assert(sizeof(DispatchGuardSlot) == 32 && offsetof(DispatchGuardSlot, groups) == 8);
 
-// One guard dispatch checks up to so many indirect dispatches.
+// One guard dispatch checks up to so many commands of an ExecuteIndirect.
 constexpr uint32_t kDispatchGuardSlots = 32;
 
 // A recorded dispatch whose counts the GPU checks: looked at once the GPU is
