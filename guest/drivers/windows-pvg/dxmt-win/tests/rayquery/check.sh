@@ -23,6 +23,7 @@ for kind in pipeline descriptors ranges edge layer deep; do
     "$tools/airconv-mac/bin/airconvtest" "$out/$kind.rt" "$out/$kind.metallib" cs_main "$out/root.rts"
 done
 "$tools/airconv-mac/bin/airconvtest" "$out/typed.rt" "$out/typed.metallib" cs_main "$out/empty.rts"
+"$tools/airconv-mac/bin/airconvtest" "$out/static.rt" "$out/static.metallib" cs_main "$out/empty.rts"
 if "$tools/airconv-mac/bin/airconvtest" "$out/invalid.rt" "$out/invalid.metallib" cs_main "$out/root.rts" 2>"$out/invalid.log"; then
     echo "truncated library was accepted" >&2
     exit 1

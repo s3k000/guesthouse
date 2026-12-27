@@ -109,3 +109,9 @@ local = words(rg, 0, 0, 0x10, 0, 2) + words(rg, 0, 0, 0x211, 0, 1) + words(rg, 0
 packet = words(0x52585650, 1, 1, 0, 1, 1, 3, 0) + words(0, rg, rg) + local + words(len(lib)) + lib
 (out / 'typed.rt').write_bytes(packet)
 (out / 'empty.rts').write_bytes(chunk(b'RTS0', words(1, 0, 24, 0, 24, 0)))
+
+# A local static sampler uses its own immutable table, with a 64-bit
+# descriptor address instead of an offset into the shader record.
+static = words(rg, 0, 0, 0x10, 0, 2) + words(rg, 0, 0, 0x211, 0, 1) + words(rg, 0, 0, 5, 0x200, 1)
+packet = words(0x52585650, 1, 1, 0, 1, 1, 3, 0) + words(0, rg, rg) + static + words(len(lib)) + lib
+(out / 'static.rt').write_bytes(packet)
