@@ -71,7 +71,7 @@ declare i32 @mock_size({T}, i32)
 declare i32 @mock_read({T}, i32, i32, i32)
 declare void @mock_write({T}, i32, i32, i32, i32)
 declare i32 @mock_add({T}, i32, i32, i32, i32)
-declare i32 @mock_cas({T}, i32, i32, i32, i32, i32)
+declare i1 @mock_cas({T}, i32, i32, i32, i32*, i32)
 declare void @mock_max64({T}, i32, i32, i32, i64)
 declare i64 @mock_read64({T}, i32, i32, i32)
 declare void @mock_write64({T}, i32, i32, i32, i64)
@@ -98,14 +98,10 @@ declare void @mock_write64({T}, i32, i32, i32, i64)
 ''') + call(
     'i1', 'atomic_compare_exchange_weak_explicit_texture_3d.u.v4i32',
     f'{T} %t, <3 x i32> %p, <4 x i32>* %e, <4 x i32> %c, i32 %o1, i32 %o2, i32 %access', AT + f'''
-  %want = load <4 x i32>, <4 x i32>* %e
-  %w = extractelement <4 x i32> %want, i32 0
   %v = extractelement <4 x i32> %c, i32 0
-  %r = call i32 @mock_cas({XYZ}, i32 %w, i32 %v)
-  %s = insertelement <4 x i32> zeroinitializer, i32 %r, i32 0
-  store <4 x i32> %s, <4 x i32>* %e
-  %same = icmp eq i32 %r, %w
-  ret i1 %same
+  %w = getelementptr <4 x i32>, <4 x i32>* %e, i32 0, i32 0
+  %done = call i1 @mock_cas({XYZ}, i32* %w, i32 %v)
+  ret i1 %done
 ''') + call(
     'void', 'atomic_max_explicit_texture_3d.u.v4i64', f'{T} %t, <3 x i32> %p, <4 x i64> %c, i32 %order, i32 %access', AT + f'''
   %v = extractelement <4 x i64> %c, i32 0

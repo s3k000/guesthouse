@@ -57,12 +57,18 @@ uint32_t mock_add(Volume *v, uint32_t x, uint32_t y, uint32_t z, uint32_t c) {
     *t = old + c;
   return old;
 }
-uint32_t mock_cas(Volume *v, uint32_t x, uint32_t y, uint32_t z, uint32_t want, uint32_t c) {
+// As strict as it may be: the whole texel is compared, whose missing channels
+// are 0, 0 and 1, and now and then it fails for no reason, being the weak one.
+bool mock_cas(Volume *v, uint32_t x, uint32_t y, uint32_t z, uint32_t *want, uint32_t c) {
+  static unsigned times;
   auto *t = atomic_at(v, x, y, z);
-  uint32_t old = t ? *t : 0;
-  if (t && old == want)
+  const uint32_t texel[4] = {t ? uint32_t(*t) : 0, 0, 0, 1};
+  if (t && !memcmp(texel, want, sizeof(texel)) && ++times % 3) {
     *t = c;
-  return old;
+    return true;
+  }
+  memcpy(want, texel, sizeof(texel));
+  return false;
 }
 void mock_max64(Volume *v, uint32_t x, uint32_t y, uint32_t z, uint64_t c) {
   if (auto *t = atomic_at(v, x, y, z))
