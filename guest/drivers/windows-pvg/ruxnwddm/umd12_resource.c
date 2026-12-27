@@ -80,7 +80,18 @@ static void translate_heap_desc(const D3D12DDIARG_CREATEHEAP_0001 *ddi, D3D12_HE
 	umd_zero(out, sizeof(*out));
 	out->SizeInBytes = ddi->ByteSize;
 	out->Alignment = ddi->Alignment ? ddi->Alignment : D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
-	if (ddi->CPUPageProperty == D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE)
+	// A CPU-visible UMA heap can also hold textures. The API's upload
+	// and readback heap types only permit buffers. Preserve the actual
+	// page policy for a texture-capable heap and its backing buffer.
+	if (ddi->MemoryPool == D3D12DDI_MEMORY_POOL_L0 &&
+	    (ddi->Flags & (D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES | D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES)) &&
+	    (ddi->CPUPageProperty == D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE ||
+	     ddi->CPUPageProperty == D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK)) {
+		out->Properties.Type = D3D12_HEAP_TYPE_CUSTOM;
+		out->Properties.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
+		out->Properties.CPUPageProperty = ddi->CPUPageProperty == D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE
+			? D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE : D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
+	} else if (ddi->CPUPageProperty == D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE)
 		out->Properties.Type = D3D12_HEAP_TYPE_UPLOAD;
 	else if (ddi->CPUPageProperty == D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK)
 		out->Properties.Type = D3D12_HEAP_TYPE_READBACK;

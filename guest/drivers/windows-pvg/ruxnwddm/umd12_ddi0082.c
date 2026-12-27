@@ -521,8 +521,9 @@ static HRESULT APIENTRY create_heap_res_0088(D3D12DDI_HDEVICE h, const D3D12DDIA
 
 	if (session.pDrvPrivate)
 		return umd12_ret("CreateHeapAndResource (protected session)", E_INVALIDARG);
-	if (res_args) {
+	if (res_args)
 		res_0088_to_0003(res_args, &old);
+	if (res_args && res_args->ResourceType == D3D12DDI_RT_BUFFER) {
 		// Enhanced Barriers has no per-buffer layout; D3D12Core may pass
 		// GENERIC_READ/UNDEFINED for buffers on UPLOAD/READBACK heaps, while
 		// the inner legacy CreateCommittedResource/CreatePlacedResource

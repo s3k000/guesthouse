@@ -122,6 +122,28 @@ static void create(DXGI_FORMAT format)
 
 int test_entry(void)
 {
+	D3D12DDIARG_CREATEHEAP_0001 args = { .Flags = D3D12DDI_HEAP_FLAG_BUFFERS };
+	D3D12_HEAP_DESC desc;
+
+	// D3D12Core can put a CPU-visible backing buffer and a placed
+	// texture in the same UMA heap. DXMT needs the custom page policy.
+	args.CPUPageProperty = D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE;
+	translate_heap_desc(&args, &desc);
+	CHECK(desc.Properties.Type == D3D12_HEAP_TYPE_UPLOAD);
+	args.Flags |= D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES | D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES;
+	translate_heap_desc(&args, &desc);
+	CHECK(desc.Properties.Type == D3D12_HEAP_TYPE_CUSTOM);
+	CHECK(desc.Properties.MemoryPoolPreference == D3D12_MEMORY_POOL_L0);
+	CHECK(desc.Properties.CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE);
+	CHECK(desc.Flags == D3D12_HEAP_FLAG_ALLOW_ALL_BUFFERS_AND_TEXTURES);
+	args.CPUPageProperty = D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK;
+	translate_heap_desc(&args, &desc);
+	CHECK(desc.Properties.Type == D3D12_HEAP_TYPE_CUSTOM);
+	CHECK(desc.Properties.CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_WRITE_BACK);
+	args.Flags = D3D12DDI_HEAP_FLAG_BUFFERS;
+	translate_heap_desc(&args, &desc);
+	CHECK(desc.Properties.Type == D3D12_HEAP_TYPE_READBACK);
+
 	// Made, then destroyed.
 	create(DXGI_FORMAT_R10G10B10A2_UNORM);
 	CHECK(result == S_OK && held == 2);
