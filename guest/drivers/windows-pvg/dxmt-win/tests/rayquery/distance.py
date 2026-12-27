@@ -15,12 +15,15 @@ declare void @mock_deallocate(%struct._intersection_query_t*)
 declare void @mock_reset(%struct._intersection_query_t*, %struct._instance_acceleration_structure_t*)
 declare i1 @mock_next(%struct._intersection_query_t*)
 declare i32 @mock_get_committed_intersection_type(%struct._intersection_query_t*)
+declare i32 @mock_get_candidate_intersection_type(%struct._intersection_query_t*)
+declare i32 @mock_get_candidate_instance_id(%struct._intersection_query_t*)
 declare float @mock_get_committed_distance(%struct._intersection_query_t*)
 declare void @mock_other(%struct._intersection_query_t*)
 """
 known = set(re.findall(r'@(mock_\w+)', MOCKED))
 failed = False
 cases = [(shader, 'distance.c', ('root', 'table')) for shader in ('distance', 'reads')]
+cases += [('loop-query', 'distance.c', ('root',))]
 cases += [(shader, 'rays.c', ('root',)) for shader in ('rays', 'rays-pipeline')]
 for shader, program, kinds in cases:
     for kind in kinds:
@@ -66,7 +69,8 @@ for shader, program, kinds in cases:
         exe = out / name
         subprocess.run([os.environ.get('HOST_CC', '/usr/bin/clang'), '-Wno-override-module',
                         '-Wall', '-Wextra', '-Werror', '-DTABLE=%d' % (kind == 'table'),
-                        '-DREADS=%d' % (shader == 'reads'), '-DPIPELINE=%d' % (shader == 'rays-pipeline'),
+                        '-DREADS=%d' % (shader == 'reads'), '-DLOOP=%d' % (shader == 'loop-query'),
+                        '-DPIPELINE=%d' % (shader == 'rays-pipeline'),
                         host, Path(__file__).with_name(program), '-o', exe], check=True)
         print(name, flush=True)
         failed |= subprocess.run([exe.resolve()], timeout=5).returncode != 0

@@ -103,6 +103,35 @@ source = cs[:cs.index(trace)] + '\n'.join(calls) + f"""
 """ + '\n'.join(sorted(declares - known)) + cs[cs.index('\n!dx.shaderModel'):]
 shader('reads', 0x50065, source)
 
+# A query declared inside a loop is a new one each time round. The second
+# round reads it without a trace.
+source = cs[:cs.index('  %x =')] + """  br label %loop
+loop:
+  %i = phi i32 [ 0, %0 ], [ %next, %read ]
+  %q = call i32 @dx.op.allocateRayQuery(i32 178, i32 512)
+  %first = icmp eq i32 %i, 0
+  br i1 %first, label %trace, label %read
+trace:
+""" + trace.replace('float %ox, float %oy', 'float 1.0, float 1.0') + """
+  %run = call i1 @dx.op.rayQuery_Proceed.i1(i32 180, i32 %q)
+  br label %read
+read:
+  %more = call i1 @dx.op.rayQuery_Proceed.i1(i32 180, i32 %q)
+  %t = call float @dx.op.rayQuery_StateScalar.f32(i32 200, i32 %q)
+  %d = bitcast float %t to i32
+  %s = call i32 @dx.op.rayQuery_StateScalar.i32(i32 184, i32 %q)
+  %f = call i32 @dx.op.rayQuery_StateScalar.i32(i32 195, i32 %q)
+  %at = mul i32 %i, 16
+  call void @dx.op.rawBufferStore.i32(i32 140, %dx.types.Handle %out, i32 %at, i32 undef, i32 %d, i32 %s, i32 %f, i32 1, i8 15, i32 4)
+  %next = add i32 %i, 1
+  %again = icmp ult i32 %next, 2
+  br i1 %again, label %loop, label %end
+end:
+  ret void
+}
+""" + cs[cs.index('\n!dx.shaderModel'):]
+shader('loop-query', 0x50065, source)
+
 # Use the same query and UAV in a pixel shader. SV_Position includes the half-pixel offset.
 ps = cs.replace('declare i32 @dx.op.threadId.i32(i32, i32)',
                 'declare float @dx.op.loadInput.f32(i32, i32, i32, i8, i32)')

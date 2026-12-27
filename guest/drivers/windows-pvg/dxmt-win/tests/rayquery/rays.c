@@ -37,6 +37,8 @@ void mock_reset(void *q, void *as) { resets++; faults += q != &query || as != &q
 void mock_other(void *q) { (void)q; calls++; faults += !resets; }
 bool mock_next(void *q) { mock_other(q); return false; }
 uint32_t mock_get_committed_intersection_type(void *q) { mock_other(q); return 0; }
+uint32_t mock_get_candidate_intersection_type(void *q) { mock_other(q); return 0; }
+uint32_t mock_get_candidate_instance_id(void *q) { mock_other(q); faults++; return 0; }
 float mock_get_committed_distance(void *q) { mock_other(q); faults++; return 0; }
 
 static uint32_t selector(const char *p)
