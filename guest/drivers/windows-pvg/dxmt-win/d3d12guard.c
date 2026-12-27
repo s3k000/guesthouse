@@ -314,9 +314,28 @@ static int loss(BOOL submit)
 	printf("the queue and the device go\n");
 	start = ms();
 	ID3D12CommandQueue_Release(c.queue);
+	printf("the queue is gone after %.0f ms\n", ms() - start);
+	for (UINT i = 0; i < LISTS; i++)
+		ID3D12GraphicsCommandList_Release(lists[i]);
+	ID3D12GraphicsCommandList_Release(cl);
+	ID3D12CommandAllocator_Release(alloc);
+	ID3D12CommandAllocator_Release(small);
+	ID3D12Resource_Release(numbers);
+	ID3D12Resource_Release(readback);
+	ID3D12Resource_Release(words);
+	ID3D12PipelineState_Release(add);
+	ID3D12PipelineState_Release(work);
+	ID3D12RootSignature_Release(rs);
 	ID3D12Fence_Release(fence);
-	ID3D12Device_Release(c.dev);
-	printf("gone after %.0f ms\n", ms() - start);
+	ID3D12Fence_Release(c.fence);
+	if (c.info)
+		ID3D12InfoQueue_Release(c.info);
+	ULONG left = ID3D12Device_Release(c.dev);
+
+	if (left)
+		printf("the device stays, with %lu references, so its end was not tried\n", (unsigned long)left);
+	else
+		printf("the device is gone after %.0f ms\n", ms() - start);
 	ok = ok && ms() - start < 3000;
 	printf("%s\n", ok ? "PASS" : "FAIL");
 	return ok ? 0 : 2;
