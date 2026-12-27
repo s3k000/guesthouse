@@ -39,4 +39,25 @@ public:
     offset = 0;
     return nullptr;
   }
+
+  // For a view longer than every buffer it starts in: the one that holds the
+  // most of it, the newest of several alike. A pool and its first mesh begin
+  // at one address, so the newest alone could hold next to nothing.
+  Allocation *lookupMost(uint64_t address, uint64_t &offset, uint64_t bytes) const {
+    Allocation *best = nullptr;
+    uint64_t most = 0;
+    offset = 0;
+    auto it = ranges_.upper_bound(address);
+    while (it != ranges_.begin() && most < bytes) {
+      --it;
+      const uint64_t start = address - it->first;
+      const uint64_t length = it->second->length();
+      if (start < length && length - start > most) {
+        most = length - start;
+        offset = start;
+        best = it->second;
+      }
+    }
+    return best;
+  }
 };

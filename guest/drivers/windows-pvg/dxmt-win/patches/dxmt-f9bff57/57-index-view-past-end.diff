@@ -1,0 +1,49 @@
+diff --git a/src/d3d12/d3d12_command_list.cpp b/src/d3d12/d3d12_command_list.cpp
+index 2fc813b..b35ece3 100644
+--- a/src/d3d12/d3d12_command_list.cpp
++++ b/src/d3d12/d3d12_command_list.cpp
+@@ -1831,10 +1831,13 @@ public:
+     // A placed alias may cover only the beginning of the index view.
+     auto index_buffer_allocation =
+         pView ? device_->LookupBufferByVA(pView->BufferLocation, pView->SizeInBytes, &index_offset) : nullptr;
++    // One longer than every buffer still draws what is there.
++    if (pView && !index_buffer_allocation)
++      index_buffer_allocation = device_->LookupMostByVA(pView->BufferLocation, pView->SizeInBytes, &index_offset);
+     if (index_buffer_allocation) {
+       index_buffer_address = pView->BufferLocation;
+       index_buffer = index_buffer_allocation->buffer();
+-      index_buffer_bytes = pView->SizeInBytes;
++      index_buffer_bytes = std::min<uint64_t>(pView->SizeInBytes, index_buffer_allocation->length() - index_offset);
+       index_type = pView->Format == DXGI_FORMAT_R32_UINT ? WMTIndexTypeUInt32 : WMTIndexTypeUInt16;
+     } else {
+       index_buffer_address = 0;
+diff --git a/src/d3d12/d3d12_device.cpp b/src/d3d12/d3d12_device.cpp
+index ef8c93e..bb00d10 100644
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -1500,6 +1500,12 @@ public:
+     return interval_map_.lookup(VA, *pOffset, Bytes);
+   }
+
++  BufferAllocation *
++  LookupMostByVA(D3D12_GPU_VIRTUAL_ADDRESS VA, uint64_t Bytes, uint64_t *pOffset) override {
++    std::unique_lock<dxmt::mutex> lock(residency_lock_);
++    return interval_map_.lookupMost(VA, *pOffset, Bytes);
++  }
++
+   obj_handle_t
+   LookupBufferByVAChecked(D3D12_GPU_VIRTUAL_ADDRESS VA) override {
+     uint64_t offset;
+diff --git a/src/d3d12/d3d12_device.hpp b/src/d3d12/d3d12_device.hpp
+index afcf9d8..51988ad 100644
+--- a/src/d3d12/d3d12_device.hpp
++++ b/src/d3d12/d3d12_device.hpp
+@@ -272,6 +272,8 @@ public:
+
+   virtual BufferAllocation *LookupBufferByVA(D3D12_GPU_VIRTUAL_ADDRESS VA, uint64_t Bytes, uint64_t *pOffset) = 0;
+
++  virtual BufferAllocation *LookupMostByVA(D3D12_GPU_VIRTUAL_ADDRESS VA, uint64_t Bytes, uint64_t *pOffset) = 0;
++
+   virtual obj_handle_t LookupBufferByVAChecked(D3D12_GPU_VIRTUAL_ADDRESS VA) = 0;
+
+   virtual void RegisterDescriptorHeapVA(uint64_t va, uint64_t length, MTLD3D12DescriptorHeap *heap) = 0;

@@ -47,5 +47,28 @@ int main() {
   assert(ranges.lookup(alias.base, offset) == &alias);
   ranges.erase(&alias);
   assert(!ranges.lookup(0x200000, offset));
+
+  // Views longer than what exists. The rest of the pool is longer than the
+  // mesh at its start, which is newer, and than the buffer around both.
+  ranges.insert(&pool);
+  ranges.insert(&mesh);
+  assert(ranges.lookupMost(pool.base, offset, pool.bytes + 2) == &pool && offset == 0);
+  assert(ranges.lookupMost(pool.base + 6, offset, UINT64_MAX) == &pool && offset == 6);
+  Allocation around{pool.base - 0x10000, 0x20000};
+  ranges.insert(&around);
+  assert(ranges.lookupMost(pool.base, offset, pool.bytes + 2) == &pool && offset == 0);
+  ranges.erase(&pool);
+  assert(ranges.lookupMost(pool.base, offset, pool.bytes) == &mesh && offset == 0);
+  assert(ranges.lookupMost(pool.base + 0x8000, offset, pool.bytes) == &mesh && offset == 0x8000);
+  ranges.erase(&mesh);
+  assert(ranges.lookupMost(pool.base, offset, pool.bytes) == &around && offset == 0x10000);
+  // A view that fits gets what lookup finds, one of no buffer nothing.
+  Allocation twin = around;
+  ranges.insert(&twin);
+  for (uint64_t bytes : {uint64_t(1), uint64_t(0x10000)})
+    assert(ranges.lookupMost(pool.base, offset, bytes) == ranges.lookup(pool.base, offset, bytes));
+  assert(ranges.lookupMost(pool.base, offset, pool.bytes) == &twin);
+  assert(!ranges.lookupMost(pool.base + 0x10000, offset, 4) && offset == 0);
+  assert(!ranges.lookupMost(0, offset, 4) && offset == 0);
   puts("Overlapping, nested and replaced D3D12 VA ranges passed");
 }
