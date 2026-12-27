@@ -364,11 +364,23 @@ GatherCmp for the shadow map.
 
 The other four run translated float, signed and unsigned DXIL buffer
 copies and a DXBC copy on the CPU with Clang. A test double supplies the
-Metal texture reads and writes. It checks component order, default alpha, bounds, view size
-and element offsets beyond 64 MiB with both native and RGB32 descriptors.
+Metal texture reads and writes. It checks component order, default alpha,
+bounds, view size and element offsets beyond 64 MiB with both native and
+RGB32 descriptors.
+The C++ test checks view alignment and addressing across the bridge
+limit of 268,435,456 native texels. One D3D12 view must fit within this
+limit after alignment, including all three texels per RGB32 element.
 The test does not need a GPU.
 
     python3 dxmt-win/tests/check-typed.py ROOT OUT
+
+For a separate Windows check, build the test with llvm-mingw. Run
+`texel_window.exe warp` and `texel_window.exe system` on a driver with
+the view limit fix. The test writes two R8 buffers in one allocation,
+reads the results through SRVs and compares the underlying bytes.
+
+    aarch64-w64-mingw32-clang -std=c11 -O2 dxmt-win/tests/texel_window.c \
+        -o texel_window.exe -ld3d12 -ld3dcompiler -ldxgi -ldxguid
 
 ## Check pixel shader memory writes under MSAA
 
