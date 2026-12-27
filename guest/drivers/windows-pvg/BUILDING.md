@@ -385,6 +385,17 @@ memory. It needs native airconv, no GPU and no Windows.
 `dxmt_command.metal` has changed with this: a library compiled from an older
 source clears the wrong slices. Direct3D 11 binds the whole depth, as before.
 
+## Shaders in the forms of their pipelines
+
+A shader is converted in another form when a geometry or hull shader follows,
+or for another kind of target. This takes each through all of them, and LLVM's
+verifier looks at what comes out. Metal's own compiler has no part in it.
+
+    python3 dxmt-win/tests/check-pipelines.py ROOT OUT [SHADERS [SIGNATURES]]
+
+It uses the shaders in `sm6/`. SHADERS is a folder of a program's instead, as
+`RUXNUMD_SHADER_DUMP` writes them, its root signatures too.
+
 ## Copies and volume views in Windows
 
 `slices.exe` copies whole arrays, cubes, volumes and block formats, copies
