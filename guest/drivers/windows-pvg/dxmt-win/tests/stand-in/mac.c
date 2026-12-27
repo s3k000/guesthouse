@@ -389,6 +389,7 @@ bool pvg_kmt_kosm_escape(unsigned command, void *buf, unsigned size, LONG *statu
 		o->device_va = (uintptr_t)page;
 		pthread_t t;
 		pthread_create(&t, NULL, helper, NULL);
+		pthread_detach(t);
 		return true;
 	}
 	case RUXNWDDM_ESCAPE_KOSM_REGION: {
