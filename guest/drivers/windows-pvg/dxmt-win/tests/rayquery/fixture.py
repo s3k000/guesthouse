@@ -21,6 +21,7 @@ def shader(name, version, source):
 
 cs = Path(__file__).with_name('query.ll').read_text()
 shader('query', 0x50065, cs)
+shader('switch', 0x50065, Path(__file__).with_name('switch.ll').read_text())
 # Read distance before status, including on misses. Reuse the same query
 # with a different extent to distinguish the two initial distances.
 trace = next(line for line in cs.splitlines() if 'call void @dx.op.rayQuery_TraceRayInline' in line)

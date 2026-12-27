@@ -30,6 +30,7 @@ if "$tools/airconv-mac/bin/airconvtest" "$out/invalid.rt" "$out/invalid.metallib
     exit 1
 fi
 grep -q 'truncated library' "$out/invalid.log"
+python3 "$here/switch.py" "$tools" "$out"
 python3 "$here/coordinates.py" "$tools" "$out"
 python3 "$here/distance.py" "$tools" "$out"
 # The default only checks conversion. Opt in to the bounded GPU test on an RT-capable Mac.
