@@ -1,0 +1,82 @@
+diff --git a/src/d3d12/d3d12_command_list.cpp b/src/d3d12/d3d12_command_list.cpp
+index eb39a9f..12f5f0a 100644
+--- a/src/d3d12/d3d12_command_list.cpp
++++ b/src/d3d12/d3d12_command_list.cpp
+@@ -1238,8 +1238,24 @@ public:
+     cmd_cp.dst_offset = DstOffset;
+     cmd_cp.copy_length = ByteCount;
+   };
+
++  // While CopyResource copies part by part: the buffer they all go through.
++  struct {
++    WMT::Buffer buffer;
++    uint64_t offset, size;
++  } parts_staging_{};
++  bool parts_share_staging_ = false;
++
++  std::pair<WMT::Buffer, uint64_t>
++  StagingForCopy(uint64_t size) {
++    if (!parts_share_staging_ || size > parts_staging_.size) {
++      auto [buffer, offset] = allocator_->AllocateTempBuffer(size, 256);
++      parts_staging_ = {buffer, offset, size};
++    }
++    return {parts_staging_.buffer, parts_staging_.offset};
++  }
++
+   void STDMETHODCALLTYPE
+   CopyTextureRegion(
+       const D3D12_TEXTURE_COPY_LOCATION *pDst, UINT DstX, UINT DstY, UINT DstZ, const D3D12_TEXTURE_COPY_LOCATION *pSrc,
+       const D3D12_BOX *pSrcBox
+@@ -1342,22 +1358,24 @@ public:
+             WARN("CopyTextureRegion: unmatched planar"); // just in case
+             return;
+           }
+
+-          const bool depth16 = dst->pixelFormat() == WMTPixelFormatDepth16Unorm ||
+-                               src->pixelFormat() == WMTPixelFormatDepth16Unorm;
+-          const uint32_t texel_size = (dst_planar == 1 || src_planar == 1) ? 1 : depth16 ? 2 : 4;
+-          if (dst->sampleCount() > 1 || src->sampleCount() > 1 ||
+-              (dst_depth != src_depth && (dst_depth ? src_format : dst_format).BytesPerTexel != texel_size)) {
++          // Of one plane, each side for itself.
++          auto texel_of = [](WMTPixelFormat format, bool depth, uint32_t planar, uint32_t colour) -> uint32_t {
++            return planar == 1 ? 1 : format == WMTPixelFormatDepth16Unorm ? 2 : depth ? 4 : colour;
++          };
++          const auto texel_size = texel_of(src->pixelFormat(), src_depth, src_planar, src_format.BytesPerTexel);
++          if (dst->sampleCount() > 1 || src->sampleCount() > 1 || !texel_size ||
++              texel_size != texel_of(dst->pixelFormat(), dst_depth, dst_planar, dst_format.BytesPerTexel)) {
+             WARN("CopyTextureRegion: no copy from format ", src_desc.Format, " to ", dst_desc.Format);
+             return;
+           }
+           auto width = src_box.right - src_box.left;
+           auto height = src_box.bottom - src_box.top;
+           auto bytes_per_row = align(width * texel_size, 256);
+           auto bytes_per_image = bytes_per_row * height;
+
+-          auto [temp_buffer, temp_buffer_offset] = allocator_->AllocateTempBuffer(bytes_per_image, 256);
++          auto [temp_buffer, temp_buffer_offset] = StagingForCopy(bytes_per_image);
+
+           auto &cmd_to_tmp = allocator_->EncodeBlitCommand<wmtcmd_blit_copy_from_texture_to_buffer_withblitoption>();
+           cmd_to_tmp.type = WMTBlitCommandCopyFromTextureToBufferWithBlitOption;
+           cmd_to_tmp.src = src->current()->texture();
+@@ -1492,16 +1510,21 @@ public:
+         return;
+       }
+       const UINT Layers = SrcDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1 : SrcDesc.DepthOrArraySize;
+       const UINT Parts = DecomposeSubresource(SrcDesc, 0) * Layers * SrcFormat.PlanarCount;
++      // The blits run one after the other, so the parts share one buffer. The
++      // first, level 0, is the largest.
++      parts_staging_ = {};
++      parts_share_staging_ = true;
+       for (UINT i = 0; i < Parts; i++) {
+         D3D12_TEXTURE_COPY_LOCATION Dst{}, Src{};
+         Dst.pResource = pDstResource;
+         Src.pResource = pSrcResource;
+         Dst.Type = Src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+         Dst.SubresourceIndex = Src.SubresourceIndex = i;
+         CopyTextureRegion(&Dst, 0, 0, 0, &Src, nullptr);
+       }
++      parts_share_staging_ = false;
+       return;
+     }
+
+     auto &cmd_cp = allocator_->EncodeBlitCommand<wmtcmd_blit_copy_texture>();

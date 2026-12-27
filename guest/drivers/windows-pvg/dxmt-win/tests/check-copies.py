@@ -16,7 +16,7 @@ def cut(source, begin, end):
     start = text.index(begin)
     return text[start:text.index(end, start)]
 
-(out / 'copies.inc').write_text(cut('d3d12_command_list.cpp', '  void STDMETHODCALLTYPE\n  CopyTextureRegion(',
+(out / 'copies.inc').write_text(cut('d3d12_command_list.cpp', '  // While CopyResource copies part by part:',
                                     '  void STDMETHODCALLTYPE CopyTiles('))
 (out / 'extents.inc').write_text(cut('d3d12_resource_helper.cpp', 'D3D12_BOX\nGetResourceExtent(',
                                      'bool\nIsD3D12BoxInBounds('))

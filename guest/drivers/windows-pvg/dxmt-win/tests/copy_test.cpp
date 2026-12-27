@@ -27,7 +27,7 @@ UINT DecomposeSubresource(const D3D12_RESOURCE_DESC &Desc, UINT Subresource = 0,
                           UINT *pArraySlice = NULL, UINT *pPlaneSlice = NULL);
 #include "extents.inc"
 
-static unsigned refused, blits;
+static unsigned refused, blits, stagings;
 static void
 rule(bool ok, const char *what) {
   if (!ok) {
@@ -150,10 +150,11 @@ struct Allocator {
   std::vector<std::shared_ptr<void>> kept;
   std::vector<std::function<void()>> commands;
 
-  std::pair<obj_handle_t, uint64_t> AllocateTempBuffer(size_t size, size_t align) {
+  std::pair<WMT::Buffer, uint64_t> AllocateTempBuffer(size_t size, size_t align) {
+    stagings++;
     auto m = std::make_shared<Memory>(Memory{std::vector<uint8_t>(size + align, 0xcd)});
     kept.push_back(m);
-    return {m->buffer(), align};
+    return {WMT::Buffer{m->buffer()}, align};
   }
   template <typename T> T &EncodeBlitCommand() {
     auto c = std::make_shared<T>();
@@ -232,7 +233,7 @@ result(const char *what, bool ok) {
   ok = ok && !refused;
   failed += !ok;
   printf("%s %s\n", ok ? "ok  " : "FAIL", what);
-  refused = blits = 0;
+  refused = blits = stagings = 0;
 }
 
 static bool
@@ -251,7 +252,8 @@ whole(const char *what, DXGI_FORMAT sf, D3D12_RESOURCE_FLAGS sflags, DXGI_FORMAT
   l.CopyResource(d.get(), s.get());
   for (auto &c : l.allocator.commands)
     c();
-  result(what, same(*s->texture, *d->texture));
+  // All parts go through one buffer.
+  result(what, same(*s->texture, *d->texture) && stagings <= 1);
 }
 
 static void
@@ -293,6 +295,19 @@ region(const char *what, DXGI_FORMAT sf, D3D12_RESOURCE_FLAGS sflags, UINT from,
   result(what, same(*want->texture, *d->texture));
 }
 
+// Two parts of different sizes a texel: nothing may be sent.
+static void
+no_region(const char *what, DXGI_FORMAT sf, D3D12_RESOURCE_FLAGS sflags, UINT from, DXGI_FORMAT df,
+          D3D12_RESOURCE_FLAGS dflags, UINT to, Shape shape) {
+  auto s = make(sf, sflags, shape, 1), d = make(df, dflags, shape, 2), before = make(df, dflags, shape, 2);
+  List l;
+  auto a = at(*s, from), b = at(*d, to);
+  l.CopyTextureRegion(&b, 0, 0, 0, &a, nullptr);
+  for (auto &c : l.allocator.commands)
+    c();
+  result(what, !blits && same(*before->texture, *d->texture));
+}
+
 } // namespace dxmt
 
 int
@@ -321,6 +336,12 @@ main() {
   region("the depth of D32S8 to R32", DXGI_FORMAT_R32G8X24_TYPELESS, DEPTH, 1, 0, DXGI_FORMAT_R32_FLOAT, NONE, 1, 0, many);
   region("the stencil of D32S8 to R8", DXGI_FORMAT_R32G8X24_TYPELESS, DEPTH, 13, 1, DXGI_FORMAT_R8_UINT, NONE, 1, 0, many);
   region("colour to colour", DXGI_FORMAT_R32_UINT, NONE, 1, 0, DXGI_FORMAT_R32_FLOAT, NONE, 1, 0, many);
+  region("the depth of D32S8 to D32", DXGI_FORMAT_R32G8X24_TYPELESS, DEPTH, 2, 0, DXGI_FORMAT_D32_FLOAT, DEPTH, 6, 0, many);
+  no_region("the depth of D32S8 to D16", DXGI_FORMAT_R32G8X24_TYPELESS, DEPTH, 1, DXGI_FORMAT_D16_UNORM, DEPTH, 1, many);
+  no_region("D16 to the depth of D32S8", DXGI_FORMAT_D16_UNORM, DEPTH, 1, DXGI_FORMAT_R32G8X24_TYPELESS, DEPTH, 1, many);
+  no_region("the stencil of D32S8 to D32", DXGI_FORMAT_R32G8X24_TYPELESS, DEPTH, 13, DXGI_FORMAT_D32_FLOAT, DEPTH, 1, many);
+  no_region("D16 to the stencil of D32S8", DXGI_FORMAT_D16_UNORM, DEPTH, 1, DXGI_FORMAT_R32G8X24_TYPELESS, DEPTH, 13, many);
+  no_region("the stencil of D32S8 to R32", DXGI_FORMAT_R32G8X24_TYPELESS, DEPTH, 13, DXGI_FORMAT_R32_FLOAT, NONE, 1, many);
   region("D32 to D32", DXGI_FORMAT_D32_FLOAT, DEPTH, 1, 0, DXGI_FORMAT_D32_FLOAT, DEPTH, 1, 0, many);
   printf("copy_test: %s\n", failed ? "FAIL" : "PASS");
   return failed != 0;
