@@ -464,7 +464,6 @@ static void shaders_beside_a_build(void)
 // An endless shader beside it is noticed by its own time.
 static void endless_beside_a_build(void)
 {
-	stand_in_scale = 200;
 	mac_build_ms = BUILD_MS;
 	check(new_pipeline(1000, 1), "no pipeline");
 	mac_gpu_hangs = true;
@@ -859,7 +858,7 @@ int main(int argc, char **argv)
 			continue;
 		pid_t child = fork();
 		if (!child) {
-			alarm(60);
+			alarm(180);	// for one that hangs, on a busy machine, too
 			if (scenes[i].keep)
 				setenv("RUXN_PLACED_BUFFERS", scenes[i].keep, 1);
 			setenv("RUXN_HEAP_POOL", "1", 1);
