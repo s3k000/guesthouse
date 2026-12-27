@@ -203,6 +203,14 @@ static void much_freed_behind_a_build(void)
 	for (unsigned i = 0; i < MANY; i++)
 		NSObject_release(textures[i]);
 	within(40000, "freeing 12000 textures");	// 1 s here, for the sanitizers
+	mac_check_quiet();
+	unsigned gone = mac_destroyed;
+
+	for (unsigned i = 0; i < 4; i++) {	// each clears up behind the last
+		NSObject_release(commit(0));
+		mac_check_quiet();
+	}
+	check(gone < MANY && mac_destroyed >= MANY, "textures forgotten");
 }
 
 // The Mac reads nothing for a while: creates take that long, and succeed.
@@ -272,6 +280,7 @@ static void large_memory(void)
 // It never ends: one long wait, and no second one.
 static void large_memory_never(void)
 {
+	mac_check_quiet();
 	stand_in_scale = 200;
 	mac_map_ms = 100000000;
 	uint64_t start_ms = GetTickCount64();
@@ -427,9 +436,13 @@ static void much_goes_and_comes(void)
 
 	mac_build_ms = BUILD_MS;
 	new_pipeline(1000, 2);
-	NSObject_release(commit(0));	// tells of what went
+	EnterCriticalSection(&lock);
+	wm_kosm_publish();
+	LeaveCriticalSection(&lock);
 	while (mac_pipelines == built)
 		Sleep(10);
+	mac_blocked = GetTickCount64() + 4000;	// not even if it reads nothing for a moment
+	NSObject_release(commit(0));	// tells of what went
 	for (unsigned i = 0; i < 40; i++) {
 		NSObject_release(MTLDevice_newFence(0));
 		NSObject_release(commit(0));
@@ -769,6 +782,62 @@ static void *structures(void *arg)
 	return NULL;
 }
 
+static _Atomic bool building;
+static void *build_one(void *unused)
+{
+	uint32_t seed = 1;
+
+	building = true;
+	build_structures(&seed, shared_as, shared_gpu);
+	return unused;
+}
+
+// A build needs new shared memory in the middle, with the lock taken twice.
+static void build_needs_memory(void)
+{
+	struct WMTBufferInfo info = { .length = 2u << 20, .options = WMTResourceStorageModePrivate };
+	obj_handle_t fill[64];
+	uint32_t seed = 1;
+	unsigned n = 0, regions;
+
+	shared_as = MTLDevice_newBuffer(0, &info);
+	shared_gpu = info.gpu_address + (-info.gpu_address & 255);
+	check(RuxnKosmHasRaytracing(), "no ray tracing");
+	build_structures(&seed, shared_as, shared_gpu);
+	mac_check_quiet();
+	NSObject_release(commit(0));
+	mac_check_quiet();
+	regions = mac_regions;
+	for (uint64_t size = 4u << 20; size >= 256; size /= 2)	// what is left of the shared memory
+		while (n < 64) {
+			obj_handle_t b = new_buffer(size, false);
+
+			if (mac_regions != regions) {	// it was full: that new one goes
+				NSObject_release(b);
+				for (unsigned i = 0; i < 20 && mac_regions != regions; i++) {
+					NSObject_release(commit(0));
+					mac_check_quiet();
+					Sleep(300);
+				}
+				break;
+			}
+			fill[n++] = b;
+		}
+	check(mac_regions == regions, "the new memory stays");
+	mac_blocked = GetTickCount64() + 8000;
+	pthread_t t = start(build_one, NULL);
+
+	while (!building)
+		Sleep(10);
+	Sleep(1000);
+	begin();
+	NSObject_release(MTLDevice_newFence(0));
+	at_once("a fence beside a build that needs memory");
+	pthread_join(t, NULL);
+	while (n)
+		NSObject_release(fill[--n]);
+}
+
 static void structures_replaced(void)
 {
 	struct WMTBufferInfo info = { .length = 2u << 20, .options = WMTResourceStorageModePrivate };
@@ -835,6 +904,7 @@ int main(int argc, char **argv)
 		{ "one of many threads makes what all need", one_makes_it },
 		{ "the same for what the driver itself needs", one_makes_the_drivers_own },
 		{ "threads that replace each other's structures", structures_replaced },
+		{ "a structure's build needs new memory", build_needs_memory },
 		{ "the same, second half", structures_replaced, false, NULL, 1 },
 		{ "views of two heaps in one place of the table", views_kept, false, "2" },
 		{ "the same, second half", views_kept, false, "2", 1 },

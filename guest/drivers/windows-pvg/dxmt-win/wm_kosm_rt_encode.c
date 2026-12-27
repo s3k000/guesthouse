@@ -384,7 +384,7 @@ const struct pvg_rt_command *wm_rt_encode(struct wm_kosm_enc *e, const struct pv
 
 	// Structures looked up here are used further down, after waits for the
 	// Mac that let winemetal's lock go. Only another build or copy could
-	// replace them, as their buffers are held by the command buffer.
+	// replace them: the program must keep their buffers until this is done.
 	AcquireSRWLockExclusive(&rt_encoding);
 	wm_kosm_lock();
 	if (!wm_rt_caps())

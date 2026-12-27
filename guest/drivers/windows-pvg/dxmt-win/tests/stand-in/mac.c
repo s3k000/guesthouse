@@ -13,7 +13,7 @@
 #define MOST_IDS (1u << 20)
 #define WORK 65536u
 
-_Atomic unsigned stand_in_scale = 40, mac_build_ms, mac_map_ms, mac_faults, mac_commits, mac_pipelines, mac_libraries, mac_regions, mac_ring_waits, mac_heaps, mac_textures, log_failed;
+_Atomic unsigned stand_in_scale = 40, mac_build_ms, mac_map_ms, mac_faults, mac_commits, mac_pipelines, mac_libraries, mac_regions, mac_ring_waits, mac_heaps, mac_textures, mac_destroyed, log_failed;
 _Atomic uint64_t mac_blocked;
 _Atomic bool mac_hangs;
 
@@ -212,6 +212,7 @@ static void decode(const uint32_t *rec, uint64_t from)
 	case KOSM_OP_DESTROY:
 		needs(rec[1], "what is not there destroyed");
 		live[rec[1]] = 0;
+		mac_destroyed++;
 		if (region_of[rec[1]])
 			texture_over(rec[1], 0);
 		return;

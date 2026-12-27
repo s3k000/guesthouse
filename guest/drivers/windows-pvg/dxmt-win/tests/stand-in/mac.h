@@ -15,7 +15,7 @@ extern _Atomic unsigned mac_map_ms;	// how long it maps 8 MiB or more. It sleeps
 extern _Atomic uint64_t mac_blocked;	// reads nothing until this time, as in a slow library
 extern _Atomic bool mac_hangs;		// for ever
 extern _Atomic unsigned mac_faults, mac_commits, mac_pipelines, mac_libraries;
-extern _Atomic unsigned mac_textures, mac_heaps;	// made so far
+extern _Atomic unsigned mac_textures, mac_heaps, mac_destroyed;	// made so far
 extern _Atomic unsigned mac_ring_waits;	// how often a thread slept until the ring is read
 extern _Atomic unsigned mac_regions;	// of the guest's memory, now
 extern _Atomic unsigned log_failed;	// lines with FAILED
