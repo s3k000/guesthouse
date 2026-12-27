@@ -159,11 +159,18 @@ Kosmodrom RT v2. The Windows DDI still reports no public ray tracing tier.
 The system runtime checks the advertised tier when creating an acceleration
 structure buffer, even if a test skips its own Options5 check.
 
-The implementation supports GPU builds, refits, clones and compaction, and
-current and compacted sizes. Serialization, deserialization, visualization
-copies, local static samplers and filtered collection imports are
-unsupported. The compiler bounds query traversal and source shader loops
-at 4096 steps and limits the number of shader clones in a linked kernel.
+GPU builds, refits, clones and compaction retain their inputs on the
+GPU for tools visualization and serialization. A serialized structure
+contains a versioned header, patchable BLAS addresses and self-contained
+instance or geometry data. Deserialization rebuilds through RT v2. The
+driver reads layout metadata from uploads or tracks whole-blob buffer
+copies at submission. A blob synthesized in GPU-only memory without a
+known layout cannot be decoded. Collection imports support filtering,
+renaming and hit groups with private shaders.
+
+Local static samplers remain unsupported. The compiler bounds query
+traversal and source shader loops at 4096 steps and limits the number
+of shader clones in a linked kernel.
 A declared depth of 31 can therefore work for a simple recursive ray and
 exceed the compiler limit for a pipeline with many possible callees.
 
