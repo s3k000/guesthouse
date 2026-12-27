@@ -25,6 +25,11 @@
 # 8. Decoder jobs come back in order, and one that fails takes the pictures
 #    after it along.
 #
+# 9. A texture in a heap is reported as large as Metal makes it, one that
+#    cannot be has no size, and of the buffers at one address the one that
+#    holds the range is found. The staging ring and the clocks for a lost GPU
+#    or helper do what they say.
+#
 # Usage: check-driver-sources.sh
 set -eu
 
@@ -47,25 +52,41 @@ cc -std=c17 -Wall -Wextra -Werror "$root/tests/windows-pvg/video-queue.c" -o "$w
 cc -std=c17 -Wall -Wextra -Werror "$root/tests/windows-pvg/video-colorspace.c" -lm -o "$work/video-colorspace"
 "$work/video-colorspace"
 
+# Logic of the driver that is kept free of Windows.
+for name in stage stall; do
+	cc -std=c11 -Wall -Wextra -Werror -I "$drv/dxmt-win" -I "$drv/ruxnwddm" "$drv/dxmt-win/tests/${name}_test.c" \
+		-o "$work/$name"
+	"$work/$name"
+done
+cc -std=c11 -Wall -Wextra -Werror "$drv/dxmt-win/tests/tex_size_test.c" -o "$work/tex-size"
+"$work/tex-size" "$drv/dxmt-win/tests/tex_sizes_m6.txt"
+for name in texture_limits dxr_ranges; do
+	c++ -std=c++17 -Wall -Wextra -Werror "$drv/dxmt-win/tests/${name}_test.cpp" -o "$work/$name"
+	"$work/$name"
+done
+
 # Exercise the driver's actual allocator, object lifetime and buffer offsets.
 # Omit Windows-only dependencies and supply the platform calls in shared-heaps.c.
 wm="$drv/dxmt-win"
 sed -n '/^enum wm_kosm_subkind {/,/^};/p; /^struct wm_kosm_slab;$/p; /^struct wm_kosm_obj {/,/^};/p' \
 	"$wm/wm_kosm.h" > "$work/pool-types.inc"
 {
-	sed -n '/^#ifdef _WIN64$/,/^struct stage_entry {/p; /^struct stage_entry {/q' "$wm/wm_kosm.c" | sed '$d'
+	sed -n '/^#ifdef _WIN64$/,/^\/\/ Whether this process has its context/p; /^\/\/ Whether this process has its context/q' "$wm/wm_kosm.c"
 	sed -n '/^static struct wm_kosm_slab slabs/,/^static uint64_t retire_earliest/p
 		/^static ULONG64 align_up_u64(/,/^}/p
-		/^uint64_t wm_kosm_last_commit(/,/^uint32_t wm_kosm_vs_table(/ { /^uint32_t wm_kosm_vs_table(/!p; }' "$wm/wm_kosm.c"
+		/^uint64_t wm_kosm_last_commit(/,/^}/p
+		/^static struct wm_commits commits;/p; /^static uint32_t waits_ahead;/p
+		/^uint64_t wm_kosm_next_commit_no(/,/^}/p
+		/^bool wm_kosm_has_uncommitted_work(/,/^uint32_t wm_kosm_vs_table(/ { /^uint32_t wm_kosm_vs_table(/!p; }' "$wm/wm_kosm.c"
 	cat "$wm/wm_kosm_slabs.inc"
 	cat "$wm/wm_kosm_placed.inc"
-	sed -n '/^static ULONG64 align_up(/,/^}/p' "$wm/wm_kosm_res.c"
+	sed -n '/^#define WM_MOST_BYTES/p; /^static ULONG64 align_up(/,/^}/p' "$wm/wm_kosm_res.c"
 	sed -n '/^obj_handle_t wm_kosm_new_heap(/,/^}/p
 		/^obj_handle_t wm_kosm_heap_new_buffer(/,/^}/p' "$wm/wm_kosm_heaps.inc"
 	sed -n '/^obj_handle_t wm_kosm_destroy_object(/,/^}/p' "$wm/wm_kosm_state.c"
 	sed -n '/^bool wm_kosm_buf_info(/,/^}/p' "$wm/wm_objects.c"
 } > "$work/pool.inc"
-cc -std=c17 -Wall -Wextra -Werror -I "$work" "$root/tests/windows-pvg/shared-heaps.c" -o "$work/shared-heaps"
+cc -std=c17 -Wall -Wextra -Werror -I "$work" -I "$wm" "$root/tests/windows-pvg/shared-heaps.c" -o "$work/shared-heaps"
 "$work/shared-heaps"
 
 # Headers the sources include that are not in the repo (Windows', the C
@@ -74,7 +95,7 @@ cc -std=c17 -Wall -Wextra -Werror -I "$work" "$root/tests/windows-pvg/shared-hea
 sources=$(find "$drv/ruxnwddm" "$drv/dxmt-win" -name '*.c' -o -name '*.cpp' | sort)
 
 mkdir "$work/stubs"
-headers=$(find "$drv/ruxnwddm" "$drv/dxmt-win" -name '*.h' | sort)
+headers=$(find "$drv/ruxnwddm" "$drv/dxmt-win" -name '*.h' -o -name '*.hpp' | sort)
 # shellcheck disable=SC2086
 grep -h '^[[:space:]]*#[[:space:]]*include' $sources $headers |
 	sed 's/^[^<"]*[<"]\([^>"]*\)[>"].*/\1/' | sort -u | while read -r header; do
