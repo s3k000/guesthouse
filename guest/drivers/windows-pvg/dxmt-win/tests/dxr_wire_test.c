@@ -39,6 +39,7 @@ static uint64_t values[MAX_IDS];
 static uint32_t ids, queries, creates, destroys, dispatches, barriers;
 static uint32_t records[4096], words;
 
+static bool wm_open_device(void) { return true; }
 static const struct kosm_device_page *wm_kosm_device_page(void) { return &page.dp; }
 static uint32_t wm_kosm_next_serial(void) { return 7; }
 static uint32_t wm_kosm_alloc_id(bool low) { (void)low; assert(ids + 1 < MAX_IDS); return ++ids; }
@@ -176,7 +177,13 @@ int main(void)
 	assert(!wm_rt_lookup(1, replay.src));
 	struct pvg_rt_sizes sizes;
 	assert(!RuxnKosmQueryAs2(&cmd.inputs, &sizes));
+	assert(!RuxnKosmHasRaytracing());
+	page.dp.caps.features2 = KOSM_FEATURE2_RT_RENDER;
+	assert(!RuxnKosmHasRaytracing());
 	page.dp.caps.features2 = KOSM_FEATURE2_RT_V2;
+	assert(!RuxnKosmHasRaytracing());
+	page.dp.caps.features2 |= KOSM_FEATURE2_RT_RENDER;
+	assert(RuxnKosmHasRaytracing());
 	assert(RuxnKosmQueryAs2(&cmd.inputs, &sizes) && sizes.result == 4096 && sizes.build == 1280 && !sizes.update);
 	wm_rt_encode(&e, &cmd);
 	assert(cb.has_as && !cb.failed && creates == 1 && queries == 1 && dispatches == 2);

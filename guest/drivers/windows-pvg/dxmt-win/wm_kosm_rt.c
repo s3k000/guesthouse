@@ -13,6 +13,17 @@ const struct kosm_rt_caps *wm_rt_caps(void)
 	return rt->bytes >= sizeof(*rt) && !rt->flags ? rt : NULL;
 }
 
+// The adapter's kernel caps only contain the first feature word.
+// RT v2 storage and fragment queries are separate bits in features2.
+WINEMETAL_API bool RuxnKosmHasRaytracing(void)
+{
+	EnterCriticalSection(&lock);
+	const struct kosm_device_page *page = wm_open_device() ? wm_kosm_device_page() : NULL;
+	bool ok = page && (page->caps.features2 & KOSM_FEATURE2_RT_RENDER) && wm_rt_caps();
+	LeaveCriticalSection(&lock);
+	return ok;
+}
+
 static bool value(uint32_t slot, uint32_t serial, uint64_t *result)
 {
 	uint32_t status;

@@ -322,6 +322,7 @@ BOOL umd12_inner_hdr10(void);
 BOOL umd12_inner_logic_op(void);
 BOOL umd12_inner_timestamps(void);
 BOOL umd12_inner_mesh_range(void);
+BOOL umd12_inner_raytracing(void);
 BOOL umd12_inner_surface_next(UINT width, UINT height);
 BOOL umd12_inner_surface_import_next(ULONG64 token, UINT width, UINT height);
 ULONG64 umd12_inner_surface_token(void);

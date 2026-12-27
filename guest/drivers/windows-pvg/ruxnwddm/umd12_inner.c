@@ -27,6 +27,7 @@ typedef _Bool (__cdecl *HAS_KOSM_FEATURE)(void);
 static HAS_KOSM_FEATURE has_timestamps;
 static HAS_KOSM_FEATURE has_logic_op;
 static HAS_KOSM_FEATURE has_mesh_range;
+static HAS_KOSM_FEATURE has_raytracing;
 static SURFACE_NEXT surface_next;
 static SURFACE_IMPORT_NEXT surface_import_next;
 static SURFACE_TOKEN surface_token;
@@ -99,6 +100,7 @@ static BOOL CALLBACK load12(PINIT_ONCE once, PVOID param, PVOID *context)
 	has_logic_op = (HAS_KOSM_FEATURE)(void *)GetProcAddress(wm, "RuxnKosmHasLogicOp");
 	has_timestamps = (HAS_KOSM_FEATURE)(void *)GetProcAddress(wm, "RuxnKosmHasTimestamps");
 	has_mesh_range = (HAS_KOSM_FEATURE)(void *)GetProcAddress(wm, "RuxnKosmHasMeshRange");
+	has_raytracing = (HAS_KOSM_FEATURE)(void *)GetProcAddress(wm, "RuxnKosmHasRaytracing");
 	surface_next = (SURFACE_NEXT)(void *)GetProcAddress(wm, "RuxnSurfaceNext");
 	surface_import_next = (SURFACE_IMPORT_NEXT)(void *)
 		GetProcAddress(wm, "RuxnSurfaceImportNext");
@@ -164,6 +166,14 @@ BOOL umd12_inner_logic_op(void)
 BOOL umd12_inner_timestamps(void)
 {
 	return has_timestamps && has_timestamps();
+}
+
+BOOL umd12_inner_raytracing(void)
+{
+	// An adapter query can precede CreateDevice. Only a process that
+	// explicitly requested DXR and passed the kernel caps check gets here.
+	InitOnceExecuteOnce(&load12_once, load12, NULL, NULL);
+	return has_raytracing && has_raytracing();
 }
 
 BOOL umd12_inner_mesh_range(void)
