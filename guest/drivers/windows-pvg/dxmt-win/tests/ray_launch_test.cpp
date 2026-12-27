@@ -88,6 +88,18 @@ struct Gpu {
     CHECK(shader > kShaders || built >> shader & 1);
     return shader <= kShaders ? shader : 0;
   }
+  // A launch whose record nobody writes in this list may be known. Those are
+  // given here, and they are never asked for.
+  std::vector<uint32_t> guesses; // 0: unknown
+  uint32_t learned = 0;
+  bool
+  known(uint32_t index, uint32_t &shader) {
+    if (index >= guesses.size() || !guesses[index])
+      return false;
+    shader = guesses[index];
+    return true;
+  }
+  void learn(uint32_t, uint32_t) { ++learned; }
   void launch(Segment &s, uint32_t k) {
     open.push_back([&s, k] { s.run(k); });
   }
@@ -238,6 +250,26 @@ main() {
       launches += l.log.size();
       round += gpu.handed - 1;
       longest = gpu.longest > longest ? gpu.longest : longest;
+    }
+    // Some launches are known, as whoever ran the list before knows them.
+    if (!l.segments.empty()) {
+      l.reset(tables, counts);
+      l.log.clear();
+      Gpu gpu;
+      size_t at = 0;
+      uint32_t id = 0, unknown = 0;
+      for ([[maybe_unused]] auto &s : l.segments) {
+        ++id;
+        bool runs = at < l.expected.size() && l.expected[at].launch == id;
+        gpu.guesses.push_back(runs && l.of(3) ? l.expected[at].shader : 0);
+        unknown += !gpu.guesses.back();
+        at += runs;
+      }
+      for (auto &c : l.before)
+        gpu.open.push_back(c);
+      CHECK(EncodeRayLaunches<uint32_t>(&l.segments.front(), gpu));
+      gpu.flush();
+      CHECK(l.log == l.expected && gpu.learned >= unknown);
     }
     // Kernels are made on the way, and a table changes meanwhile. Whatever a
     // record names in the end, the launch meets that kernel (Segment::run).

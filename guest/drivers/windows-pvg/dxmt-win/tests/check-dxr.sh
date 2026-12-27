@@ -21,6 +21,8 @@ for name in prepare ranges kernels; do
         "$tests/dxr_${name}_test.cpp" -o "$out/$name"
     "$out/$name"
 done
+"$cxx" -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined "$tests/ray_known_test.cpp" -o "$out/known"
+"$out/known"
 "$cc" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$tests/../../ruxnwddm/tests/fl12_2_caps_test.c" -o "$out/caps"
 "$out/caps"

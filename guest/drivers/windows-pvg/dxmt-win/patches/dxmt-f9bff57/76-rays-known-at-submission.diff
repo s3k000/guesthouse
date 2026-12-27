@@ -1,0 +1,461 @@
+diff --git a/src/d3d12/d3d12_buffer.cpp b/src/d3d12/d3d12_buffer.cpp
+index 58e3191..ae1168b 100644
+--- a/src/d3d12/d3d12_buffer.cpp
++++ b/src/d3d12/d3d12_buffer.cpp
+@@ -73,6 +73,10 @@ public:
+     // 64 KiB, and engines place resources by it (r141: a heap offset of
+     // 32768 derived from our address, refused by the runtime).
+     flags.set(BufferAllocationFlag::GpuAddress64K);
++    if (heap_props_.Type == D3D12_HEAP_TYPE_UPLOAD)
++      flags.set(BufferAllocationFlag::Upload);
++    if (desc_.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS || heap_flags_ & D3D12_HEAP_FLAG_SHARED)
++      flags.set(BufferAllocationFlag::ShaderWritable);
+     if (!pHeap && desc_.Width > (8ull << 20) &&
+         (heap_props_.Type == D3D12_HEAP_TYPE_DEFAULT ||
+          (heap_props_.Type == D3D12_HEAP_TYPE_CUSTOM &&
+diff --git a/src/d3d12/d3d12_command_allocator.cpp b/src/d3d12/d3d12_command_allocator.cpp
+index 74253a1..d3c1b80 100644
+--- a/src/d3d12/d3d12_command_allocator.cpp
++++ b/src/d3d12/d3d12_command_allocator.cpp
+@@ -165,8 +165,10 @@ MTLD3D12CommandAllocatorImpl::Reset() {
+       LogLargeDispatch(note.told[0], note.told[1], note.told[2], note.shader, note.rays);
+   guard_notes_.clear();
+   for (auto *foreign : ray_notes_)
+-    if (*foreign)
++    if (*foreign) {
+       ERR("a DispatchRays met the record of another shader than it was given the kernel of, and did nothing");
++      device_->DistrustRays();
++    }
+   ray_notes_.clear();
+
+   for (auto &encoder_list : encoder_lists_) {
+diff --git a/src/d3d12/d3d12_command_queue.cpp b/src/d3d12/d3d12_command_queue.cpp
+index b1ca4a1..afa40ca 100644
+--- a/src/d3d12/d3d12_command_queue.cpp
++++ b/src/d3d12/d3d12_command_queue.cpp
+@@ -30,6 +30,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <atomic>
++#include <bit>
+ #include <chrono>
+ #include <utility>
+ #include <vector>
+@@ -363,6 +364,7 @@ class MTLD3D12CommandQueueImpl : public MTLD3D12Pageable<MTLD3D12CommandQueue, I
+   }
+
+ #include "d3d12_command_queue_rays.inc"
++#include "d3d12_command_queue_known.inc"
+
+ public:
+   MTLD3D12CommandQueueImpl(MTLD3D12Device *pDevice) :
+@@ -457,6 +459,7 @@ public:
+   void STDMETHODCALLTYPE
+   ExecuteCommandLists(UINT Count, ID3D12CommandList *const *ppCommandLists) {
+     auto scope = StartCommitting();
++    PlanRays(scope, Count, ppCommandLists);
+     for (unsigned i = 0; i < Count; i++) {
+       auto pCommandList = static_cast<MTLD3D12GraphicsCommandList *>(ppCommandLists[i]);
+       WMT::Reference<WMT::Buffer> visibility_buffer;
+diff --git a/src/d3d12/d3d12_command_queue_known.inc b/src/d3d12/d3d12_command_queue_known.inc
+new file mode 100644
+index 0000000..22d6e31
+--- /dev/null
++++ b/src/d3d12/d3d12_command_queue_known.inc
+@@ -0,0 +1,194 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++// Included in MTLD3D12CommandQueueImpl: which ray generation shaders the
++// launches of a call name, found by following the copies into their tables
++// before anything is encoded (pvg_ray_known.hpp). What is known needs no
++// question to the GPU, and all kernels that are missing are made side by side.
++//
++// The kernel checks its record all the same. If it ever meets another shader's,
++// every launch is asked for from then on (MTLD3D12CommandAllocatorImpl::Reset).
++
++  struct RayPlan {
++    RaySegment *segment;
++    RayPlace place;
++  };
++  std::vector<RayPlan> ray_plan_; // of this call, in order; under mutex_commit_
++  size_t ray_next_ = 0;
++
++  // Where a launch's record lies, if its writes can be followed.
++  BufferAllocation *
++  FindRecord(const RaySegment &segment, uint64_t &offset) {
++    uint64_t range[2]; // address and size
++    memcpy(range, segment.record->desc, sizeof(range));
++    if (segment.ask.counts || !range[0] || range[1] < 32)
++      return nullptr; // an indirect one is copied by the GPU
++    return device_->LookupBufferByVA(range[0], 32, &offset);
++  }
++
++  static bool
++  Followed(BufferAllocation *buffer) {
++    auto flags = buffer->flags();
++    return !flags.test(BufferAllocationFlag::ShaderWritable) && !flags.test(BufferAllocationFlag::AllocatedOnHeap);
++  }
++
++  // Bytes only the processor writes. The program may not change them any more.
++  static const uint8_t *
++  Uploaded(BufferAllocation *buffer, uint64_t offset, uint64_t size) {
++    if (!buffer || !buffer->flags().test(BufferAllocationFlag::Upload) || offset > buffer->length() ||
++        size > buffer->length() - offset)
++      return nullptr;
++    auto *mapped = static_cast<const uint8_t *>(buffer->mappedMemory(0));
++    return mapped ? mapped + offset : nullptr;
++  }
++
++  RayPlace
++  LookAtRecord(const RaySegment &segment) {
++    uint64_t offset;
++    auto *buffer = FindRecord(segment, offset);
++    if (!buffer)
++      return {};
++    if (auto *bytes = Uploaded(buffer, offset, 32)) {
++      RayPlace place;
++      memcpy(&place.shader, bytes, sizeof(place.shader));
++      place.known = true;
++      return place;
++    }
++    return Followed(buffer) ? device_->GetRayRecords().look(buffer->buffer().handle, offset, this) : RayPlace{};
++  }
++
++  void
++  FollowBlits(const wmtcmd_base *command) {
++    auto &records = device_->GetRayRecords();
++    auto nobody = []() -> const uint8_t * { return nullptr; };
++    constexpr uint64_t rest = UINT64_MAX / 2; // of a buffer
++    for (; command; command = static_cast<const wmtcmd_base *>(command->next.ptr))
++      switch (WMTBlitCommandType(command->type)) {
++      case WMTBlitCommandCopyFromBufferToBuffer: {
++        auto &c = *reinterpret_cast<const wmtcmd_blit_copy_from_buffer_to_buffer *>(command);
++        records.written(c.dst, c.dst_offset, c.copy_length, this, [&] {
++          return Uploaded(device_->LookupBufferByHandle(c.src), c.src_offset, c.copy_length);
++        });
++        break;
++      }
++      case WMTBlitCommandCopyFromTextureToBuffer: {
++        auto &c = *reinterpret_cast<const wmtcmd_blit_copy_from_texture_to_buffer *>(command);
++        records.written(c.dst, c.offset, rest, this, nobody);
++        break;
++      }
++      case WMTBlitCommandCopyFromTextureToBufferWithBlitOption: {
++        auto &c = *reinterpret_cast<const wmtcmd_blit_copy_from_texture_to_buffer_withblitoption *>(command);
++        records.written(c.dst, c.offset, rest, this, nobody);
++        break;
++      }
++      case WMTBlitCommandFillBuffer: {
++        auto &c = *reinterpret_cast<const wmtcmd_blit_fillbuffer *>(command);
++        records.written(c.buffer, c.offset, c.length, this, nobody);
++        break;
++      }
++      case WMTBlitCommandResolveCounters: {
++        auto &c = *reinterpret_cast<const wmtcmd_blit_resolvecounters *>(command);
++        records.written(c.dst_buffer, c.dst_offset, rest, this, nobody);
++        break;
++      }
++      default:
++        break;
++      }
++  }
++
++  // Until the call is handed over no other queue hands anything over, or its
++  // copies would come between what is found here and the launches. To make
++  // kernels the others go on, and then everything is looked at again.
++  void
++  PlanRays(CommittingScope &scope, UINT count, ID3D12CommandList *const *lists) {
++    ray_plan_.clear();
++    ray_next_ = 0;
++    if (!device_->RaysTrusted())
++      return;
++    auto &records = device_->GetRayRecords();
++    auto each = [&](auto f) {
++      for (UINT i = 0; i < count; ++i)
++        for (auto *e = static_cast<MTLD3D12GraphicsCommandList *>(lists[i])->entry; e; e = e->next)
++          f(e);
++    };
++    auto rays = [](EncoderData *e) {
++      return e->type == EncoderType::Compute ? static_cast<ComputeEncoderData *>(e)->rays : nullptr;
++    };
++    each([&](EncoderData *e) {
++      for (auto *s = rays(e); s; s = s->next)
++        ray_plan_.push_back({s, {}});
++    });
++    if (ray_plan_.empty() && !records.any())
++      return;
++    std::vector<RayKernel *> missing;
++    do {
++      MakeKernels(missing);
++      scope.Alone();
++      auto before = records.save();
++      // First the places, so that copies in front of a first launch count.
++      for (auto &p : ray_plan_) {
++        uint64_t offset;
++        if (auto *buffer = FindRecord(*p.segment, offset); buffer && Followed(buffer))
++          records.follow(buffer->buffer().handle, offset, this);
++      }
++      size_t at = 0;
++      each([&](EncoderData *e) {
++        if (e->type == EncoderType::Blit)
++          FollowBlits(reinterpret_cast<const wmtcmd_base *>(&static_cast<BlitEncoderData *>(e)->cmd_head));
++        else if (e->type == EncoderType::OcclusionQueryResolve)
++          for (auto &info : static_cast<OcclusionQueryResolveEncoderData *>(e)->info) {
++            uint64_t offset;
++            if (auto *buffer = device_->LookupBufferByVA(info.resolve_dst, 8, &offset))
++              records.written(buffer->buffer().handle, offset, 8, this, []() -> const uint8_t * { return nullptr; });
++          }
++        for (auto *s = rays(e); s; s = s->next)
++          ray_plan_[at++].place = LookAtRecord(*s);
++      });
++      // What failed before is left to the question, which says so.
++      missing.clear();
++      auto &kernels = device_->GetRayKernels();
++      for (auto &p : ray_plan_) {
++        if (!p.place.known)
++          continue;
++        auto i = p.segment->variant->each.find(p.place.shader);
++        if (i == p.segment->variant->each.end() || kernels.ready(i->second))
++          continue;
++        p.place.known = false;
++        if (!ray_failed_.count(&*i->second))
++          missing.push_back(&i->second);
++      }
++      if (!missing.empty()) {
++        records.restore(std::move(before)); // the call's copies are still to come
++        scope.Together();
++      }
++    } while (!missing.empty());
++    auto before = ray_stats_.known;
++    for (auto &p : ray_plan_)
++      ray_stats_.known += p.place.known;
++    // At 1, 2, 4 and so on, then every thousand.
++    auto told = [](uint64_t n) { return n < 1024 ? uint64_t(std::bit_width(n)) : 10 + n / 1000; };
++    if (told(before) < told(ray_stats_.known) && CountRays())
++      WARN("rays: known ", ray_stats_.known, " launches without a question; ", ray_stats_.launches, " asked for in ",
++           ray_stats_.asks, " questions");
++  }
++
++  std::set<const void *> ray_failed_; // kernels that could not be made
++
++  // All at once, on the threads of the table and this one.
++  void
++  MakeKernels(const std::vector<RayKernel *> &missing) {
++    auto &kernels = device_->GetRayKernels();
++    for (auto *k : missing)
++      kernels.ahead(*k);
++    for (auto *k : missing)
++      if (!kernels.build(*k))
++        ray_failed_.insert(&**k);
++  }
++
++  // A kernel was made in the middle of the call, and the others went on: what
++  // was found for the launches still to come may be old.
++  void
++  ForgetPlan(size_t from) {
++    for (; from < ray_plan_.size(); ++from) {
++      ray_stats_.known -= ray_plan_[from].place.known;
++      ray_plan_[from].place = {};
++    }
++  }
+diff --git a/src/d3d12/d3d12_command_queue_rays.inc b/src/d3d12/d3d12_command_queue_rays.inc
+index 2b7ef69..68f0a91 100644
+--- a/src/d3d12/d3d12_command_queue_rays.inc
++++ b/src/d3d12/d3d12_command_queue_rays.inc
+@@ -13,11 +13,10 @@
+   void *ray_answers_mapped_ = nullptr;
+
+   // With RUXN_RAY_STATS=1 the log tells now and then what the asking costs, and
+-  // where programs keep their records: what is in memory of the CPU's could be
+-  // read there.
++  // how many launches needed none (d3d12_command_queue_known.inc).
+   struct RayStats {
+     uint64_t asks = 0, launches = 0, microseconds = 0, most = 0;
+-    uint64_t cpu = 0, gpu = 0, unknown = 0, indirect = 0;
++    uint64_t indirect = 0, known = 0;
+     size_t shaders = 0;
+     int on = -1;
+   } ray_stats_; // under mutex_commit_
+@@ -40,18 +39,14 @@
+     s.microseconds += us;
+     s.most = std::max(s.most, us);
+     for (uint32_t i = 0; i < n; ++i) {
+-      uint64_t address, offset;
+-      memcpy(&address, segments[i]->record->desc, sizeof(address));
+       s.indirect += segments[i]->ask.counts != 0;
+       s.shaders = std::max(s.shaders, segments[i]->variant->each.size());
+-      auto *buffer = device_->LookupBufferByVA(address, 32, &offset);
+-      ++(!buffer ? s.unknown : buffer->flags().test(BufferAllocationFlag::CpuInvisible) ? s.gpu : s.cpu);
+     }
+     if (s.asks & (s.asks - 1) && s.asks % 1000)
+       return;
+     WARN("rays: asked ", s.asks, " times for ", s.launches, " launches, ", s.microseconds / s.asks, " us each, at most ",
+-         s.most, "; records in memory of the CPU's ", s.cpu, ", of the GPU's ", s.gpu, ", unknown ", s.unknown,
+-         "; indirect ", s.indirect, "; up to ", s.shaders, " ray generation shaders in an object");
++         s.most, "; indirect ", s.indirect, "; up to ", s.shaders, " ray generation shaders in an object; ", s.known,
++         " launches more were known");
+   }
+
+   bool
+@@ -73,6 +68,7 @@
+     MTLD3D12CommandQueueImpl &queue;
+     CommittingScope &scope;
+     WMT::Reference<WMT::Buffer> &visibility_buffer;
++    size_t first; // of this pass in ray_plan_
+     WMT::ComputeCommandEncoder encoder{};
+
+     void
+@@ -139,6 +135,22 @@
+       return !lost;
+     }
+
++    bool
++    known(uint32_t index, uint32_t &shader) {
++      auto *p = first + index < queue.ray_plan_.size() ? &queue.ray_plan_[first + index].place : nullptr;
++      if (!p || !p->known)
++        return false;
++      shader = p->shader;
++      return true;
++    }
++
++    void
++    learn(uint32_t index, uint32_t shader) {
++      if (first + index < queue.ray_plan_.size())
++        if (auto &p = queue.ray_plan_[first + index].place; p.buffer)
++          queue.device_->GetRayRecords().learn(p, shader);
++    }
++
+     // That takes long, so the other queues go on, and the GPU is asked again.
+     bool
+     build(RaySegment &segment, uint32_t shader, bool &again) {
+@@ -148,6 +160,7 @@
+         return true;
+       again = true;
+       scope.Together();
++      queue.ForgetPlan(first);
+       auto start = std::chrono::steady_clock::now();
+       if (!kernels.build(found->second)) {
+         ERR("DispatchRays: no kernel for ray generation shader 0x", std::hex, shader, std::dec);
+@@ -194,7 +207,9 @@
+   // False: a launch cannot be made, and the device is given up.
+   bool
+   EncodeRays(CommittingScope &scope, ComputeEncoderData &data, WMT::Reference<WMT::Buffer> &visibility_buffer) {
+-    RayOps ops{*this, scope, visibility_buffer};
++    RayOps ops{*this, scope, visibility_buffer, ray_next_};
++    for (auto *s = data.rays; s; s = s->next)
++      ++ray_next_;
+     ops.begin();
+     ops.encoder.encodeCommands(&data.cmd_head);
+     bool done = EncodeRayLaunches<RayKernel>(data.rays, ops);
+diff --git a/src/d3d12/d3d12_device.cpp b/src/d3d12/d3d12_device.cpp
+index f5b278c..716b8f9 100644
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -16,6 +16,7 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+
++#include <unordered_map>
+ #include "d3d12_device.hpp"
+ #include "d3d12_dxr.hpp"
+ #include "pvg_buffer_ranges.hpp"
+@@ -64,6 +65,9 @@ class MTLD3D12DeviceImpl : public MTLD3D12Object<ComObject<MTLD3D12Device>> {
+   WMTMetalVersion metal_version_ = WMTMetal310;
+   DXRKernels<RayPipeline> ray_kernels_;
+   dxmt::shared_mutex hand_over_mutex_;
++  RayKnown ray_records_;
++  std::atomic<int> rays_trusted_ = -1;
++  std::unordered_map<obj_handle_t, BufferAllocation *> buffers_by_handle_; // under residency_lock_
+
+ public:
+   MTLD3D12DeviceImpl(IMTLDXGIAdapter *adapter, D3D_FEATURE_LEVEL min_feature_level) :
+@@ -162,6 +166,33 @@ public:
+     return indirect_expand_;
+   }
+
++  RayKnown &
++  GetRayRecords() override {
++    return ray_records_;
++  }
++
++  bool
++  RaysTrusted() override {
++    if (rays_trusted_ < 0) {
++      char value[2];
++      rays_trusted_ = DXREnabled() && !(GetEnvironmentVariableA("RUXN_RAY_ASK", value, sizeof(value)) == 1 && value[0] == '1');
++    }
++    return rays_trusted_;
++  }
++
++  void
++  DistrustRays() override {
++    if (rays_trusted_.exchange(0) > 0)
++      ERR("rays: a shader table was not what the driver knew. From now on the GPU is asked before every launch");
++  }
++
++  BufferAllocation *
++  LookupBufferByHandle(obj_handle_t handle) override {
++    std::unique_lock<dxmt::mutex> lock(residency_lock_);
++    auto i = buffers_by_handle_.find(handle);
++    return i == buffers_by_handle_.end() ? nullptr : i->second;
++  }
++
+   dxmt::shared_mutex &
+   GetHandOverMutex() override {
+     return hand_over_mutex_;
+@@ -1488,6 +1519,7 @@ public:
+   RegisterResidencyAndVA(BufferAllocation *allocation) {
+     std::unique_lock<dxmt::mutex> lock(residency_lock_);
+     interval_map_.insert(allocation);
++    buffers_by_handle_[allocation->buffer().handle] = allocation;
+     if (allocation->flags().test(BufferAllocationFlag::AllocatedOnHeap))
+       return S_OK;
+     auto buffer = allocation->buffer();
+@@ -1500,6 +1532,8 @@ public:
+   UnregisterResidencyAndVA(BufferAllocation *allocation) {
+     std::unique_lock<dxmt::mutex> lock(residency_lock_);
+     interval_map_.erase(allocation);
++    buffers_by_handle_.erase(allocation->buffer().handle);
++    ray_records_.gone(allocation->buffer().handle);
+     if (allocation->flags().test(BufferAllocationFlag::AllocatedOnHeap))
+       return S_OK;
+     auto buffer = allocation->buffer();
+diff --git a/src/d3d12/d3d12_device.hpp b/src/d3d12/d3d12_device.hpp
+index 988f766..cb642e1 100644
+--- a/src/d3d12/d3d12_device.hpp
++++ b/src/d3d12/d3d12_device.hpp
+@@ -32,6 +32,7 @@
+ #include "dxmt_texture.hpp"
+ #include "log/log.hpp"
+ #include "pvg_dxr_kernels.hpp"
++#include "pvg_ray_known.hpp"
+
+ #define IMPLEMENT_ME                                                                                                   \
+   do {                                                                                                                 \
+@@ -310,6 +311,12 @@ public:
+
+   // Ray tracing kernels, shared by the state objects.
+   virtual DXRKernels<RayPipeline> &GetRayKernels() = 0;
++  // What stands in their shader tables, as far as the processor knows.
++  virtual RayKnown &GetRayRecords() = 0;
++  // False once that was wrong, or with RUXN_RAY_ASK=1: always ask the GPU.
++  virtual bool RaysTrusted() = 0;
++  virtual void DistrustRays() = 0;
++  virtual BufferAllocation *LookupBufferByHandle(obj_handle_t handle) = 0;
+   // Shared by every queue that hands over a command buffer, held alone by one
+   // whose next must follow at once.
+   virtual dxmt::shared_mutex &GetHandOverMutex() = 0;
+diff --git a/src/dxmt/dxmt_buffer.hpp b/src/dxmt/dxmt_buffer.hpp
+index 1f9f6a7..af35ea3 100644
+--- a/src/dxmt/dxmt_buffer.hpp
++++ b/src/dxmt/dxmt_buffer.hpp
+@@ -43,6 +43,10 @@ enum class BufferAllocationFlag : uint32_t {
+   AllocatedOnHeap = 7,
+   /* winemetal over ruxnpvg: a GPU address that is a multiple of 64 KiB (D3D12 buffers) */
+   GpuAddress64K = 8,
++  /* what the D3D12 queue asks of buffers with shader tables: only the processor
++     writes it, or shaders and other processes may */
++  Upload = 9,
++  ShaderWritable = 10,
+ };
+
+ struct BufferViewKey {
