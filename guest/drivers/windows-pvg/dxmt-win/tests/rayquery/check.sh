@@ -35,5 +35,6 @@ if [ "${RUN_GPU:-0}" = 1 ]; then
     /usr/bin/clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework Metal "$here/run.m" -o "$out/run"
     "$out/run" "$out/root.metallib" "$out/table.metallib" "$out/ps-root.metallib" "$out/ps-table.metallib" "$out/pipeline.metallib" \
         "$out/descriptors.metallib" "$out/ranges.metallib" "$out/edge.metallib" "$out/typed.metallib" "$out/layer.metallib" "$out/layer.metallib" "$out/layer.metallib" "$out/deep.metallib" \
-        "$out/aliases.metallib" "$out/aliases.metallib" "$out/loops.metallib" "$out/calls.metallib"
+        "$out/aliases.metallib" "$out/aliases.metallib" "$out/loops.metallib" "$out/calls.metallib" \
+        "$out/pipeline.metallib" "$out/table.metallib"
 fi

@@ -198,7 +198,7 @@ static void typed(id<MTLCommandQueue> queue, id<MTLLibrary> lib, id<MTLBuffer> d
 int main(int argc, char **argv)
 {
 	@autoreleasepool {
-		assert(argc == 3 || argc == 5 || argc == 6 || argc == 8 || argc == 9 || argc == 10 || argc == 13 || argc == 14 || argc == 16 || argc == 17 || argc == 18);
+		assert(argc == 3 || argc == 5 || argc == 6 || argc == 8 || argc == 9 || argc == 10 || argc == 13 || argc == 14 || argc == 16 || argc == 17 || argc == 18 || argc == 20);
 		id<MTLDevice> device = MTLCreateSystemDefaultDevice();
 		assert(device.supportsRaytracing);
 		id<MTLCommandQueue> queue = [device newCommandQueue];
@@ -223,7 +223,11 @@ int main(int argc, char **argv)
 				typed(queue, lib, data);
 				continue;
 			}
-			if (i >= 5) {
+			if (i == 19) {
+				// Inline query, null SRV in a bound descriptor table.
+				words[0] = data.gpuAddress + 256;
+				words[32] = 0;
+			} else if (i >= 5) {
 				uint64_t va = data.gpuAddress;
 				words[2] = va + 1024;
 				uint64_t *desc = words + 128;
@@ -251,7 +255,7 @@ int main(int argc, char **argv)
 					blas = triangles(queue, 0, nil);
 					tlas = instance(queue, blas, false);
 					words[65] = tlas.gpuResourceID._impl;
-					words[0] = va + 512;
+					words[0] = i == 18 ? 0 : va + 512;
 					words[1] = va + 4096;
 				} else if (i == 8 || (i >= 10 && i <= 12)) {
 					blas = triangles(queue, i, data);
@@ -288,10 +292,18 @@ int main(int argc, char **argv)
 			[enc useResource:tlas usage:MTLResourceUsageRead];
 			[enc useResource:data usage:MTLResourceUsageRead | MTLResourceUsageWrite];
 			[enc setBuffer:data offset:0 atIndex:0];
-			MTLSize group = i >= 5 ? MTLSizeMake(16,4,1) : MTLSizeMake(8,8,1);
+			MTLSize group = i >= 5 && i != 19 ? MTLSizeMake(16,4,1) : MTLSizeMake(8,8,1);
 			[enc dispatchThreadgroups:MTLSizeMake(64/group.width,64/group.height,1) threadsPerThreadgroup:group];
 			[enc endEncoding];
 			submit(cb);
+			if (i >= 18) {
+				// A null scene misses. Both shaders write four zeroes for sky.
+				const uint32_t *p = (uint32_t *)(words + 512);
+				for (int j = 0; j < 4096 * 4; ++j)
+					assert(p[j] == 0);
+				fprintf(stderr, "%s: null scene, 4096 misses\n", argv[i]);
+				continue;
+			}
 			if (i == 13) {
 				uint32_t *p = (uint32_t *)(words + 512);
 				for (int pixel = 0; pixel < 4096; ++pixel)
