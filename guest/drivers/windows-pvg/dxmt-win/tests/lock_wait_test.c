@@ -445,6 +445,38 @@ static void told_without_a_commit(void)
 	mac_blocked = 0;
 }
 
+// The next with a helper that tells more, and a build nobody waits for.
+// An endless shader beside it is noticed by its own time.
+static void endless_beside_a_build(void)
+{
+	stand_in_scale = 200;
+	mac_build_ms = BUILD_MS;
+	check(new_pipeline(1000, 1), "no pipeline");
+	mac_gpu_hangs = true;
+	obj_handle_t cb = commit(0);
+	uint64_t start_ms = GetTickCount64();
+
+	MTLCommandBuffer_waitUntilCompleted(cb);
+	uint64_t ms = GetTickCount64() - start_ms;
+
+	printf("     given up after %llu s\n", (unsigned long long)ms / 1000);
+	check(RuxnKosmGpuLost() && ms >= 10000 && ms < BUILD_MS / 2, "not after 10 s");
+}
+
+// But a commit that needs the build is not with the GPU before.
+static void commit_that_needs_a_build(void)
+{
+	mac_needs = true;
+	mac_build_ms = BUILD_MS;
+	check(new_pipeline(1000, 1), "no pipeline");
+	obj_handle_t cb = commit(0);
+	uint64_t start_ms = GetTickCount64();
+
+	MTLCommandBuffer_waitUntilCompleted(cb);
+	check(MTLCommandBuffer_status(cb) == WMTCommandBufferStatusCompleted, "given up on a healthy build");
+	check(GetTickCount64() - start_ms >= BUILD_MS / 2, "done before its pipeline");
+}
+
 // The process ends during a build: the other threads are gone, one of them
 // with the lock.
 static _Atomic bool taken;
@@ -766,7 +798,7 @@ static void views_kept(void)
 
 int main(int argc, char **argv)
 {
-	static const struct { const char *name; void (*run)(void); bool lost; const char *keep; unsigned half; } scenes[] = {
+	static const struct { const char *name; void (*run)(void); bool lost; const char *keep; unsigned half; bool tells; } scenes[] = {
 		{ "120 s of a build, shaders pile up behind it", shaders_behind_a_build },
 		{ "120 s of a build, a texture is read", readback_behind_a_build },
 		{ "120 s of a build, 12000 textures go", much_freed_behind_a_build },
@@ -794,6 +826,10 @@ int main(int argc, char **argv)
 		{ "little room in the ring", little_room },
 		{ "the Mac is told without a commit", told_without_a_commit },
 		{ "a game that runs on", steady_game },
+		{ "a build beside: an endless shader", endless_beside_a_build, true, .tells = true },
+		{ "a build a commit needs", commit_that_needs_a_build, .tells = true },
+		{ "a full ring, a helper that tells", full_ring, .tells = true },
+		{ "everything at once, a helper that tells", everything_at_once, .tells = true },
 		{ "the process ends during a build", process_that_ends, true },
 		{ "everything at once", everything_at_once },
 	};
@@ -812,6 +848,7 @@ int main(int argc, char **argv)
 				setenv("RUXN_PLACED_BUFFERS", scenes[i].keep, 1);
 			setenv("RUXN_HEAP_POOL", "1", 1);
 			half = scenes[i].half;
+			mac_tells = scenes[i].tells;
 			check(!wm_kosm_region_alloc_guest(65536, false, false, NULL, NULL, NULL, NULL), "memory before there is a Mac");
 			mac_start();
 			queue = MTLDevice_newCommandQueue(0, 64);

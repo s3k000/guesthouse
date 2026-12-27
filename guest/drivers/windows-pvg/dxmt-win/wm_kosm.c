@@ -78,6 +78,7 @@ static uint32_t ring_size, ring_mask;
 static struct kosm_value_slot *values;
 static volatile uint64_t *events;
 static uint32_t values_count, events_count;
+static bool mac_tells;		// KOSM_FEATURE2_PROGRESS
 
 static uint64_t ring_head, cached_tail, next_commit_no;
 static uint64_t published;	// what the Mac was told of the ring
@@ -171,6 +172,19 @@ static bool ring_usable(void)
 	       __atomic_load_n(&hdr->state, __ATOMIC_ACQUIRE) == KOSM_STATE_OK;
 }
 
+static struct wm_mac mac_progress(void)
+{
+	struct wm_mac m = {0};
+
+	if (mac_tells) {
+		m.encoded = __atomic_load_n(&hdr->encoded, __ATOMIC_ACQUIRE);
+		m.builds = __atomic_load_n(&dp->builds_done, __ATOMIC_ACQUIRE);
+	} else {
+		m.encoded = __atomic_load_n(&hdr->consumed, __ATOMIC_ACQUIRE);
+	}
+	return m;
+}
+
 // Look every second or so while waiting for the Mac or its GPU. True: this
 // process's GPU work is lost, and no value of unfinished work may be reported.
 bool wm_kosm_gpu_lost(void)
@@ -192,9 +206,9 @@ bool wm_kosm_gpu_lost(void)
 		limit_ms = wm_kosm_parse_ms(n && n < sizeof(text) ? text : NULL, WM_STALL_LIMIT_MS);
 	}
 	uint64_t last = wm_kosm_last_commit(), completed = wm_kosm_completed();
-	uint64_t consumed = __atomic_load_n(&hdr->consumed, __ATOMIC_ACQUIRE);
+	struct wm_mac mac = mac_progress();
 	uint64_t head = __atomic_load_n(&hdr->ring_head, __ATOMIC_ACQUIRE);
-	enum wm_stall_answer stalled = wm_stall_look(&stall, GetTickCount64(), completed, last, consumed, head,
+	enum wm_stall_answer stalled = wm_stall_look(&stall, GetTickCount64(), completed, last, mac, head,
 						     &commits, limit_ms);
 
 	if (stalled)
@@ -205,7 +219,7 @@ bool wm_kosm_gpu_lost(void)
 			(unsigned long long)completed + 1, (unsigned long long)last, limit_ms);
 	else if (stalled == WM_STALL_HELPER)
 		pvg_log("FAILED: the Mac's helper hangs: at %llu of %llu in the ring for %u s, command buffer %llu of %llu done; no more work is handed over",
-			(unsigned long long)consumed, (unsigned long long)head, WM_HELPER_LIMIT_MS / 1000,
+			(unsigned long long)mac.encoded, (unsigned long long)head, WM_HELPER_LIMIT_MS / 1000,
 			(unsigned long long)completed, (unsigned long long)last);
 	return stalled;
 }
@@ -789,6 +803,7 @@ bool wm_kosm_try_open(void)
 	values = (struct kosm_value_slot *)((uint8_t *)hdr + hdr->values_offset);
 	events = (volatile uint64_t *)((uint8_t *)hdr + hdr->events_offset);
 	values_count = hdr->values_count; events_count = hdr->events_count;
+	mac_tells = dp->caps.features2 & KOSM_FEATURE2_PROGRESS;
 	wm_kosm_ids_init(values_count);
 
 	if (!create_arg_table(&vs_table_id) || !create_arg_table(&fs_table_id) ||

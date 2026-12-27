@@ -9,7 +9,7 @@
 #include "wm_kosm_stall.h"
 
 struct gpu {
-	uint64_t now, completed, last, consumed, head;
+	uint64_t now, completed, last, consumed, head, builds;	// consumed: encoded, of a new helper
 };
 
 static struct wm_commits commits;
@@ -35,7 +35,8 @@ static enum wm_stall_answer answer;
 
 static bool look(struct gpu *g)
 {
-	answer = wm_stall_look(&stall, g->now, g->completed, g->last, g->consumed, g->head, &commits, WM_STALL_LIMIT_MS);
+	answer = wm_stall_look(&stall, g->now, g->completed, g->last,
+			       (struct wm_mac){ g->consumed, g->builds }, g->head, &commits, WM_STALL_LIMIT_MS);
 	return answer;
 }
 
@@ -65,6 +66,25 @@ static void check_out_of_turn(void)
 	assert(run(&g, 700000) >= WM_HELPER_LIMIT_MS && answer == WM_STALL_HELPER);
 }
 
+// A helper that counts its builds: a long row of them out of turn, before the
+// one that a commit needs, is no standstill. One that never ends is.
+static void check_builds(void)
+{
+	struct gpu g = fresh();
+
+	g.consumed = 100;
+	commit(&g, 0, 200);
+	for (unsigned i = 0; i < 20; i++, g.builds++)	// nine minutes each
+		assert(!run(&g, 540000));
+	assert(run(&g, 3600000) >= WM_HELPER_LIMIT_MS - 540000 && answer == WM_STALL_HELPER);
+	// What is encoded, and only that, is with the GPU.
+	g = fresh();
+	g.consumed = 200;
+	commit(&g, 0, 200);
+	g.head = 5000;
+	assert(run(&g, 60000) == 10000 && answer == WM_STALL_GPU);
+}
+
 // The first look at a machine that has just started is no time waited.
 static void check_first_look(void)
 {
@@ -81,6 +101,7 @@ int main(void)
 
 	check_out_of_turn();
 	check_first_look();
+	check_builds();
 	g = fresh();
 
 	// Nothing handed over: never, however long.
@@ -231,9 +252,9 @@ int main(void)
 	// A lower limit, as a test with a job that does end would use.
 	g = fresh();
 	commit(&g, 0, 0);
-	assert(!wm_stall_look(&stall, 5000, 0, 1, 0, 0, &commits, 1000));
-	assert(!wm_stall_look(&stall, 5900, 0, 1, 0, 0, &commits, 1000));
-	assert(wm_stall_look(&stall, 6000, 0, 1, 0, 0, &commits, 1000));
+	assert(!wm_stall_look(&stall, 5000, 0, 1, (struct wm_mac){0}, 0, &commits, 1000));
+	assert(!wm_stall_look(&stall, 5900, 0, 1, (struct wm_mac){0}, 0, &commits, 1000));
+	assert(wm_stall_look(&stall, 6000, 0, 1, (struct wm_mac){0}, 0, &commits, 1000));
 	printf("stall_test: PASS\n");
 	return 0;
 }

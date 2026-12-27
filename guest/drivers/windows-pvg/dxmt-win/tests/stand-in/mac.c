@@ -15,7 +15,7 @@
 
 _Atomic unsigned stand_in_scale = 40, mac_build_ms, mac_map_ms, mac_faults, mac_commits, mac_pipelines, mac_libraries, mac_regions, mac_ring_waits, mac_heaps, mac_textures, mac_destroyed, mac_region_asks, log_failed;
 _Atomic uint64_t mac_blocked;
-_Atomic bool mac_hangs, mac_gpu_hangs, mac_forgets;
+_Atomic bool mac_hangs, mac_gpu_hangs, mac_forgets, mac_tells, mac_needs;
 
 CRITICAL_SECTION lock;
 
@@ -76,6 +76,10 @@ static struct { _Atomic(int *) event; uint32_t slot; uint64_t value; } binds[102
 struct work { uint32_t op; uint64_t from, ready, value; uint32_t event, region, offset, size; uint64_t hash; };
 static struct work work[WORK];
 static unsigned work_first, work_count;
+// A new helper builds beside the ring and out of turn, the shortest first. Only
+// what needs a build waits for it. An old one here does all in ring order.
+static struct { uint64_t from, ready; } builds[1024];
+static unsigned build_count;
 static uint8_t live[MOST_IDS];
 static uint32_t slot_of[MOST_IDS], region_of[MOST_IDS];
 static uint64_t last_commit;
@@ -135,6 +139,7 @@ static void raise_event(uint32_t slot, uint64_t value)
 }
 
 static const uint8_t *bytes_of(const struct work *w, uint32_t size);
+static void finish(const struct work *w);
 
 static void decode(const uint32_t *rec, uint64_t from)
 {
@@ -256,6 +261,17 @@ static void decode(const uint32_t *rec, uint64_t from)
 		fault("an unknown record", op, from);
 		return;
 	}
+	if (mac_tells && op == KOSM_OP_CREATE_LIBRARY) {	// its bytes are copied now
+		finish(&w);
+		return;
+	}
+	if (mac_tells && w.ready && !mac_needs) {
+		if (build_count == 1024)
+			fault("too many builds", 0, 0);
+		else
+			builds[build_count].from = from, builds[build_count++].ready = w.ready;
+		return;
+	}
 	if (work_count == WORK) {
 		fault("too much work", 0, 0);
 		return;
@@ -348,6 +364,15 @@ static bool pass(void)
 	} else {
 		busy = true;
 	}
+	for (unsigned i = 0; i < build_count;) {
+		if (builds[i].ready > now) {
+			i++;
+			continue;
+		}
+		builds[i] = builds[--build_count];
+		__atomic_fetch_add(&page->builds_done, 1, __ATOMIC_RELEASE);
+		busy = true;
+	}
 	while (work_count && work[work_first].ready <= now) {
 		struct work w = work[work_first];
 
@@ -356,7 +381,14 @@ static bool pass(void)
 		finish(&w);
 		busy = true;
 	}
-	__atomic_store_n(&hdr->consumed, work_count ? work[work_first].from : tail, __ATOMIC_RELEASE);
+	uint64_t encoded = work_count ? work[work_first].from : tail, consumed = encoded;
+
+	for (unsigned i = 0; i < build_count; i++)
+		if (builds[i].from < consumed)
+			consumed = builds[i].from;
+	if (mac_tells)
+		__atomic_store_n(&hdr->encoded, encoded, __ATOMIC_RELEASE);
+	__atomic_store_n(&hdr->consumed, consumed, __ATOMIC_RELEASE);
 	for (unsigned i = 0; i < 1024; i++) {
 		int *event = atomic_load(&binds[i].event);
 
@@ -410,7 +442,8 @@ bool pvg_kmt_kosm_escape(unsigned command, void *buf, unsigned size, LONG *statu
 		hdr->events_offset = at, hdr->events_count = o->events_count, at += o->events_count * 8;
 		hdr->regions_offset = at, hdr->regions_count = REGIONS;
 		page->caps.features = KOSM_FEATURE_RAY_QUERY;
-		page->caps.features2 = KOSM_FEATURE2_RT_V2 | KOSM_FEATURE2_RT_RENDER;
+		page->caps.features2 = KOSM_FEATURE2_RT_V2 | KOSM_FEATURE2_RT_RENDER |
+				       (mac_tells ? KOSM_FEATURE2_PROGRESS : 0);
 		*(struct kosm_rt_caps *)((uint8_t *)page + KOSM_RT_CAPS_OFFSET) = (struct kosm_rt_caps){
 			.bytes = sizeof(struct kosm_rt_caps), .max_geometries = 1024, .max_instances = 1024,
 			.max_primitives = 1 << 20, .vertex_formats = ~0ull, .max_as_bytes = 1ull << 32,

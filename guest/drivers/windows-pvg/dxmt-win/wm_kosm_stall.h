@@ -5,8 +5,9 @@
 // macOS ends an endless compute job neither with an error nor after a time,
 // so the driver has to notice by itself. The clock runs for the oldest
 // unfinished commit, and only while the GPU may be working on it:
-//  - not before the Mac has encoded it. It may still build a pipeline, which
-//    can take minutes;
+//  - not before the Mac has encoded it. It may still build a pipeline that the
+//    commit needs, which can take minutes. An old helper cannot tell that from
+//    a build nobody waits for;
 //  - not for the waits in front of it, for another program or the CPU. The
 //    guest does not see when such a wait ends, but Metal lets go of each after
 //    4 s and runs what is behind it (measured), so each adds a little more.
@@ -14,8 +15,8 @@
 // A second clock is for the Mac's helper. One that is gone shows in the
 // context's state, but one that hangs does not, and every wait here would last
 // for ever. It runs while the helper has work of this process, gets no further
-// in the ring, and no commit ends: it may build pipelines out of turn, and
-// then runs commits while the oldest pipeline waits.
+// in the ring, no commit ends and it is done with no build, of any program: it
+// may build pipelines out of turn, and all programs share the threads for that.
 //
 // Both count only time in which somebody looked, so neither a machine that
 // slept nor a paused virtual machine makes them run out.
@@ -63,18 +64,26 @@ static inline uint64_t wm_awake_ms(uint64_t looked_ms, uint64_t now_ms)
 	return !looked_ms || gap > WM_STALL_LOOK_MS ? 0 : gap;
 }
 
+// What the Mac tells: how far the ring is encoded, past builds that no commit
+// waits for, and how many builds it is done with (KOSM_FEATURE2_PROGRESS). Of an
+// old helper: how far it is consumed, and 0.
+struct wm_mac {
+	uint64_t encoded, builds;
+};
+
 struct wm_stall {
 	bool waiting, held, behind;
-	uint64_t looked_ms, completed, consumed;
+	uint64_t looked_ms, completed;
+	struct wm_mac mac;
 	uint64_t idle_ms, behind_ms;
 };
 
 enum wm_stall_answer { WM_STALL_NONE, WM_STALL_GPU, WM_STALL_HELPER };
 
-// One look at the queue. ring_head: how far the ring is written, consumed: how
-// far the Mac has encoded it. Anything but NONE: give up.
+// One look at the queue. ring_head: how far the ring is written. Anything but
+// NONE: give up.
 static inline enum wm_stall_answer wm_stall_look(struct wm_stall *s, uint64_t now_ms, uint64_t completed,
-						 uint64_t last_commit, uint64_t consumed, uint64_t ring_head,
+						 uint64_t last_commit, struct wm_mac mac, uint64_t ring_head,
 						 const struct wm_commits *c, uint32_t limit_ms)
 {
 	uint64_t gap = wm_awake_ms(s->looked_ms, now_ms);
@@ -83,17 +92,19 @@ static inline enum wm_stall_answer wm_stall_look(struct wm_stall *s, uint64_t no
 	uint32_t waits = __atomic_load_n(&c->waits[(completed + 1) % WM_COMMITS], __ATOMIC_ACQUIRE);
 
 	s->looked_ms = now_ms;
-	s->behind_ms = s->behind && consumed == s->consumed && completed == s->completed ? s->behind_ms + gap : 0;
-	s->behind = consumed < ring_head;
-	s->consumed = consumed;
+	bool stands = mac.encoded == s->mac.encoded && mac.builds == s->mac.builds && completed == s->completed;
+
+	s->behind_ms = s->behind && stands ? s->behind_ms + gap : 0;
+	s->behind = mac.encoded < ring_head;
+	s->mac = mac;
 	if (s->behind && s->behind_ms >= WM_HELPER_LIMIT_MS)
 		return WM_STALL_HELPER;
 
 	s->waiting = completed < last_commit;
-	if (!s->waiting || moved || consumed < end) {
+	if (!s->waiting || moved || mac.encoded < end) {
 		s->completed = completed;
 		s->idle_ms = 0;
-		s->held = s->waiting && consumed < end;
+		s->held = s->waiting && mac.encoded < end;
 		return WM_STALL_NONE;
 	}
 	if (s->held) {	// encoded since the last look, so only now on the GPU
