@@ -314,3 +314,38 @@ static void nothing_goes_when_lost(void)
 		check(!new_buffer(20u << 20, false), "memory of a lost device");
 	check(mac_region_asks == asked, "the kernel was asked for memory nobody maps");
 }
+
+// An answer is lost. Short waits, as the Mac sleeps, also for memory it maps at
+// once but that is not shared. And many threads fail with the first, not each
+// after a wait of its own.
+static void *stream_memory(void *unused)
+{
+	obj_handle_t pool = NSAutoreleasePool_alloc_init();
+
+	MTLCommandBuffer_computeCommandEncoder(MTLCommandQueue_commandBuffer(queue), false);
+	NSObject_release(pool);
+	return unused;
+}
+
+static void answers_lost(void)
+{
+	pthread_t t[AT_ONCE];
+
+	mac_check_quiet();
+	mac_forgets = true;
+	begin();
+	check(!new_buffer(7u << 20, false), "memory without an answer");
+	within(12000, "7 MiB of its own");
+	for (int i = 0; i < AT_ONCE; i++)
+		t[i] = start(stream_memory, NULL);
+	for (int i = 0; i < AT_ONCE; i++)
+		pthread_join(t[i], NULL);
+	within(12000, "threads that need the same");
+	check(!RuxnKosmGpuLost(), "lost for one answer");
+	mac_forgets = false;
+	stream_memory(NULL);	// the next one tries again
+	unsigned failed = log_failed;
+
+	stream_memory(NULL);
+	check(log_failed == failed, "no memory although the Mac answers");
+}

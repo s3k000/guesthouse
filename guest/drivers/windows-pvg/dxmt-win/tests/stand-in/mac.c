@@ -15,7 +15,7 @@
 
 _Atomic unsigned stand_in_scale = 40, mac_build_ms, mac_map_ms, mac_faults, mac_commits, mac_pipelines, mac_libraries, mac_regions, mac_ring_waits, mac_heaps, mac_textures, mac_destroyed, mac_region_asks, log_failed;
 _Atomic uint64_t mac_blocked;
-_Atomic bool mac_hangs, mac_gpu_hangs;
+_Atomic bool mac_hangs, mac_gpu_hangs, mac_forgets;
 
 CRITICAL_SECTION lock;
 
@@ -314,7 +314,7 @@ static bool pass(void)
 		for (unsigned i = 1; i < REGIONS; i++) {
 			struct kosm_region_slot *s = (struct kosm_region_slot *)(block + hdr->regions_offset) + i;
 
-			if (!regions[i].asked)
+			if (!regions[i].asked || mac_forgets)
 				continue;
 			// Beside the ring, which then rests, as this program's records may name it.
 			if (regions[i].size >= 8u << 20 && !regions[i].mapped)

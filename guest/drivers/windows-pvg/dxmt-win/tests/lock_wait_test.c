@@ -714,6 +714,7 @@ int main(int argc, char **argv)
 		{ "nothing goes when the GPU is lost", nothing_goes_when_lost, true },
 		{ "much goes and much comes during a build", much_goes_and_comes },
 		{ "a view that fails beside a kept one", view_that_fails, false, "2" },
+		{ "answers for new memory are lost", answers_lost, true },
 		{ "the process ends during a build", process_that_ends, true },
 		{ "everything at once", everything_at_once },
 	};

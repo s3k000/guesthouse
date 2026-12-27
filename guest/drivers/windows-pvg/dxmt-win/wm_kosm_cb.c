@@ -324,11 +324,12 @@ static obj_handle_t get_no_attach_target(uint32_t w, uint32_t h)
 
 	if (t)
 		return t;
-	wm_kosm_make_begin(MAKE_TARGET);
+	bool mine = wm_kosm_make_begin(MAKE_TARGET);
+
 	t = find_no_attach_target(w, h);
-	if (!t && (t = wm_kosm_new_texture(&info)) && no_attach_count < MAX_NO_ATTACH_TARGETS)
+	if (!t && mine && (t = wm_kosm_new_texture(&info)) && no_attach_count < MAX_NO_ATTACH_TARGETS)
 		no_attach[no_attach_count++] = (struct no_attach_cache){ .width = w, .height = h, .tex = t };
-	wm_kosm_make_end(MAKE_TARGET);
+	wm_kosm_make_end(MAKE_TARGET, t || !mine);
 	return t;
 }
 

@@ -318,12 +318,12 @@ static bool alloc_from_slab(bool streams, uint64_t size, uint64_t align, bool gp
 		return false;
 	if (find_in_slabs(bytes, streams, need, eff_align, gpu64k, slab_out, offset_out, alloc_len_out))
 		return true;
-	wm_kosm_make_begin(kind);
+	bool mine = wm_kosm_make_begin(kind);
 	bool ok = find_in_slabs(bytes, streams, need, eff_align, gpu64k, slab_out, offset_out, alloc_len_out);
 
-	if (!ok && !(heap && (heap_slabs >= MOST_HEAP_SLABS || heap_memory_low())) && new_slab(bytes, streams))
+	if (!ok && mine && !(heap && (heap_slabs >= MOST_HEAP_SLABS || heap_memory_low())) && new_slab(bytes, streams))
 		ok = find_in_slabs(bytes, streams, need, eff_align, gpu64k, slab_out, offset_out, alloc_len_out);
-	wm_kosm_make_end(kind);
+	wm_kosm_make_end(kind, ok || !mine);
 	return ok;
 }
 

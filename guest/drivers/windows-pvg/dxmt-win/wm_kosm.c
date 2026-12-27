@@ -30,8 +30,8 @@
 #define MOST_SLABS		256u
 #define MOST_FREE_BLOCKS	1024u
 #define RING_LOOK_MS		10u
-// Larger regions the Mac may map on a thread of its own (from 8 MiB on, now).
-#define REGION_AT_ONCE		(4u << 20)
+// Larger regions the Mac maps on a thread of its own (KH_MAP_MIN there).
+#define REGION_AT_ONCE		((8u << 20) - 1)
 
 struct slab_block {
 	uint32_t offset;
@@ -481,22 +481,26 @@ void wm_kosm_take_again(unsigned held)
 }
 
 // What several threads miss at the same moment one of them makes. The others
-// wait for that, with the lock let go, and so look again after this call.
-static SRWLOCK making[MAKE_KINDS] = { [0 ... MAKE_KINDS - 1] = SRWLOCK_INIT };
+// wait for that, with the lock let go, and so look again after this call. False:
+// it could not be made while this thread waited. Then it is not tried again, or
+// each would wait in turn for a Mac that does not answer.
+static struct { SRWLOCK by; unsigned failed; } making[MAKE_KINDS] = { [0 ... MAKE_KINDS - 1] = { SRWLOCK_INIT, 0 } };
 
-void wm_kosm_make_begin(enum wm_kosm_shared what)
+bool wm_kosm_make_begin(enum wm_kosm_shared what)
 {
-	if (TryAcquireSRWLockExclusive(&making[what]))
-		return;
-	unsigned held = wm_kosm_let_go();
+	if (TryAcquireSRWLockExclusive(&making[what].by))
+		return true;
+	unsigned failed = making[what].failed, held = wm_kosm_let_go();
 
-	AcquireSRWLockExclusive(&making[what]);
+	AcquireSRWLockExclusive(&making[what].by);
 	wm_kosm_take_again(held);
+	return making[what].failed == failed;
 }
 
-void wm_kosm_make_end(enum wm_kosm_shared what)
+void wm_kosm_make_end(enum wm_kosm_shared what, bool made)
 {
-	ReleaseSRWLockExclusive(&making[what]);
+	making[what].failed += !made;
+	ReleaseSRWLockExclusive(&making[what].by);
 }
 
 // The lock for whatever writes to the ring. Room is made before anything is
